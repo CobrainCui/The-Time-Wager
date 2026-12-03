@@ -3,7 +3,10 @@ import { uiRem } from "../utils/typography";
 import { GameState, Player } from "../types";
 import { socket } from "../socket";
 import { useServerClockSkewRef } from "../hooks/useServerClockSkewRef";
-import { isInvestmentBuffLockout } from "../utils/investmentBuffLockout";
+import {
+  getBuffAvailableRemainingMs,
+  isInvestmentBuffLockout,
+} from "../utils/investmentBuffLockout";
 import {
   HELP_BUFF_LOCKOUT,
   HELP_BUFF_PAGE_HINT,
@@ -56,16 +59,48 @@ export const BuffUsage: React.FC<Props> = ({
   const [targetProject, setTargetProject] = useState<number | undefined>(undefined);
   const [burnCardId, setBurnCardId] = useState("");
   const [lotteryVisibility, setLotteryVisibility] = useState<"public" | "private">("public");
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    body: string;
+    cardId: string;
+    inventoryIndex?: number;
+    targetPlayerId?: string;
+    targetProjectId?: number;
+    burnCardId?: string;
+    visibility?: "public" | "private";
+  } | null>(null);
   const clockSkewRef = useServerClockSkewRef(game.serverNow);
-  const [, lockoutTick] = useState(0);
+  const [buffTimerState, setBuffTimerState] = useState<{
+    availMs: number | null;
+    lockoutActive: boolean;
+  }>({ availMs: null, lockoutActive: false });
 
   useEffect(() => {
-    if (game.phase !== "INVESTMENT" || !game.investmentEndsAt) return;
-    const id = window.setInterval(() => lockoutTick((t) => t + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [game.phase, game.investmentEndsAt]);
+    if (game.phase !== "INVESTMENT" || !game.investmentEndsAt) {
+      const id = window.setTimeout(() => {
+        setBuffTimerState({ availMs: null, lockoutActive: false });
+      }, 0);
+      return () => window.clearTimeout(id);
+    }
+    const update = () => {
+      const availMs = getBuffAvailableRemainingMs(game, clockSkewRef.current);
+      const lockoutActive = isInvestmentBuffLockout(game, clockSkewRef.current);
+      setBuffTimerState({ availMs, lockoutActive });
+    };
+    const initId = window.setTimeout(update, 0);
+    const intervalMs =
+      buffTimerState.availMs != null && buffTimerState.availMs <= 65_000 ? 250 : 1000;
+    const id = window.setInterval(update, intervalMs);
+    return () => {
+      window.clearTimeout(initId);
+      window.clearInterval(id);
+    };
+  }, [game, clockSkewRef, buffTimerState.availMs]);
 
-  const buffLockoutActive = isInvestmentBuffLockout(game, clockSkewRef.current);
+  const buffAvailMs = buffTimerState.availMs;
+  const nearLockoutWarning = buffAvailMs != null && buffAvailMs > 0 && buffAvailMs <= 60_000;
+  const buffAvailSecs = buffAvailMs != null ? Math.max(0, Math.ceil(buffAvailMs / 1000)) : null;
+  const buffLockoutActive = buffTimerState.lockoutActive;
   const actionsEnabled = canUseBuffs(game, me, readOnly, buffLockoutActive);
   const actionsLocked = !actionsEnabled;
 
@@ -73,7 +108,10 @@ export const BuffUsage: React.FC<Props> = ({
     selection && me.inventory[selection.index] === selection.cardId ? selection.cardId : null;
 
   useEffect(() => {
-    if (actionsLocked) setSelection(null);
+    if (actionsLocked) {
+      setSelection(null);
+      setPendingConfirm(null);
+    }
   }, [actionsLocked]);
 
   useEffect(() => {
@@ -98,6 +136,28 @@ export const BuffUsage: React.FC<Props> = ({
       setTargetPlayer(me.id);
     }
   }, [selectedCard, targetPlayer, me.id]);
+
+  const emitUseBuff = (payload: {
+    cardId: string;
+    inventoryIndex?: number;
+    targetPlayerId?: string;
+    targetProjectId?: number;
+    burnCardId?: string;
+    visibility?: "public" | "private";
+  }) => {
+    // 记录经过对表校准后的点击瞬间，避免最后 1 秒点击因网络延迟被误判
+    const clientActionServerMs = Date.now() + clockSkewRef.current;
+    socket.emit("useBuffCard", {
+      ...payload,
+      clientActionServerMs,
+    });
+    setPendingConfirm(null);
+    setSelection(null);
+    setTargetPlayer("");
+    setTargetProject(undefined);
+    setBurnCardId("");
+    setLotteryVisibility("public");
+  };
 
   const handleUse = () => {
     if (actionsLocked) return;
@@ -127,22 +187,34 @@ export const BuffUsage: React.FC<Props> = ({
       alert("请选择目标卡牌");
       return;
     }
+    const inventoryIndex =
+      selection && me.inventory[selection.index] === selectedCard ? selection.index : undefined;
+
     if (selectedCard === "buff_lighter") {
       const targetName = game.players.find((p) => p.id === targetPlayer)?.name ?? "对方";
       const cardName = BUFF_CARD_DEFS[burnCardId]?.name ?? burnCardId;
-      const ok = window.confirm(
-        stripBuffDescEmphasis(BUFF_UI_SNIPPETS.lighterUseConfirm(targetName, cardName))
-      );
-      if (!ok) return;
+      setPendingConfirm({
+        title: "确认发动【打火机】",
+        body: stripBuffDescEmphasis(BUFF_UI_SNIPPETS.lighterUseConfirm(targetName, cardName)),
+        cardId: selectedCard,
+        inventoryIndex,
+        targetPlayerId: effectiveTargetPlayer || undefined,
+        burnCardId: burnCardId || undefined,
+      });
+      return;
     }
     if (selectedCard === "buff_work_rest" && effectiveTargetPlayer !== me.id) {
       const targetName = game.players.find((p) => p.id === effectiveTargetPlayer)?.name ?? "对方";
-      const ok = window.confirm(stripBuffDescEmphasis(BUFF_UI_SNIPPETS.workRestUseConfirm(targetName)));
-      if (!ok) return;
+      setPendingConfirm({
+        title: "确认发动【劳逸结合】",
+        body: stripBuffDescEmphasis(BUFF_UI_SNIPPETS.workRestUseConfirm(targetName)),
+        cardId: selectedCard,
+        inventoryIndex,
+        targetPlayerId: effectiveTargetPlayer || undefined,
+      });
+      return;
     }
-    const inventoryIndex =
-      selection && me.inventory[selection.index] === selectedCard ? selection.index : undefined;
-    socket.emit("useBuffCard", {
+    emitUseBuff({
       cardId: selectedCard,
       inventoryIndex,
       targetPlayerId: effectiveTargetPlayer || undefined,
@@ -150,11 +222,6 @@ export const BuffUsage: React.FC<Props> = ({
       burnCardId: burnCardId || undefined,
       ...(selectedCard === "buff_lottery" ? { visibility: lotteryVisibility } : {}),
     });
-    setSelection(null);
-    setTargetPlayer("");
-    setTargetProject(undefined);
-    setBurnCardId("");
-    setLotteryVisibility("public");
   };
 
   const selectedDef = selectedCard ? getBuffDef(selectedCard) : null;
@@ -202,6 +269,22 @@ export const BuffUsage: React.FC<Props> = ({
             {hideDock && !readOnly && (
               <p style={{ margin: "0.35rem 0 0", fontSize: uiRem(0.72) }}>
                 锁定投资后不可再发动道具。
+              </p>
+            )}
+            {nearLockoutWarning && !readOnly && !me.ready && buffAvailSecs !== null && (
+              <p
+                role="status"
+                style={{
+                  margin: "0.5rem 0 0",
+                  padding: "0.35rem 0.65rem",
+                  borderRadius: "0.5rem",
+                  background: "rgba(245, 158, 11, 0.14)",
+                  border: "1px solid rgba(245, 158, 11, 0.4)",
+                  color: "#fcd34d",
+                  fontWeight: 700,
+                }}
+              >
+                ⏳ 道具将在 {buffAvailSecs} 秒后停用（倒计时最后 2 分钟不可使用）
               </p>
             )}
             {buffLockoutActive && (
@@ -579,6 +662,86 @@ export const BuffUsage: React.FC<Props> = ({
           )}
         </div>
       </div>
+      {pendingConfirm && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={pendingConfirm.title}
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            className="modal-box buff-confirm-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "24rem", textAlign: "left" }}
+          >
+            <h3 style={{ margin: "0 0 0.6rem", fontSize: uiRem(1.05), color: "white" }}>
+              {pendingConfirm.title}
+            </h3>
+            <p
+              style={{
+                margin: "0 0 0.85rem",
+                fontSize: uiRem(0.86),
+                color: "var(--color-text-secondary)",
+                whiteSpace: "pre-line",
+                lineHeight: 1.55,
+              }}
+            >
+              {pendingConfirm.body}
+            </p>
+            {nearLockoutWarning && !actionsLocked && buffAvailSecs !== null && (
+              <p
+                style={{
+                  margin: "0 0 0.75rem",
+                  fontSize: uiRem(0.78),
+                  color: "#fcd34d",
+                  fontWeight: 700,
+                }}
+              >
+                ⏳ 距道具停用仅剩 {buffAvailSecs} 秒
+              </p>
+            )}
+            {actionsLocked && (
+              <p
+                style={{
+                  margin: "0 0 0.75rem",
+                  fontSize: uiRem(0.78),
+                  color: "#fca5a5",
+                  fontWeight: 700,
+                }}
+              >
+                已进入最后 2 分钟，道具已停用
+              </p>
+            )}
+            <div style={{ display: "flex", gap: "0.65rem", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setPendingConfirm(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={actionsLocked}
+                onClick={() =>
+                  emitUseBuff({
+                    cardId: pendingConfirm.cardId,
+                    inventoryIndex: pendingConfirm.inventoryIndex,
+                    targetPlayerId: pendingConfirm.targetPlayerId,
+                    targetProjectId: pendingConfirm.targetProjectId,
+                    burnCardId: pendingConfirm.burnCardId,
+                    visibility: pendingConfirm.visibility,
+                  })
+                }
+              >
+                确认发动
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

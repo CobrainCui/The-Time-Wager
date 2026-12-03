@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { BUFF_CARD_DEFS } from "../../config/buffCards";
 import type { GameState } from "../../types";
 import { uiRem } from "../../utils/typography";
 import { aiDifficultyLabel, isAiPlayer } from "../../utils/isAiPlayer";
@@ -21,6 +22,21 @@ const DECISION_KIND_LABELS: Record<string, string> = {
   unlock_reinvest: "解锁重投",
 };
 
+const KEY_KINDS = new Set(["investment", "auction", "transfer", "community_name", "unlock_reinvest"]);
+
+const CARD_NAME_MAP = new Map<string, string>(
+  Object.entries(BUFF_CARD_DEFS).map(([id, def]) => [id, def.name])
+);
+
+function translateSummary(summary: string | undefined): string {
+  if (!summary) return "";
+  let out = summary;
+  for (const [id, name] of CARD_NAME_MAP.entries()) {
+    if (out.includes(id)) out = out.split(id).join(`【${name}】`);
+  }
+  return out;
+}
+
 function formatTokenCount(n: number | undefined): string {
   const num = Number(n ?? 0);
   if (num <= 0) return "0";
@@ -39,6 +55,10 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
   const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<ObserverTab>("cards");
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [timelinePlayer, setTimelinePlayer] = useState<string>("all");
+  const [timelineRound, setTimelineRound] = useState<number>(0);
+  const [timelineKeyOnly, setTimelineKeyOnly] = useState<boolean>(false);
+  const [timelineSearch, setTimelineSearch] = useState<string>("");
 
   useEffect(() => {
     if (game.phase !== "INVESTMENT" || typeof game.aiOpeningUntil !== "number") return;
@@ -51,6 +71,11 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
       [...game.players]
         .filter((p) => isAiPlayer(p))
         .sort((a, b) => (a.aiSlot ?? 99) - (b.aiSlot ?? 99)),
+    [game.players]
+  );
+
+  const humanPlayers = useMemo(
+    () => game.players.filter((p) => !isAiPlayer(p)),
     [game.players]
   );
 
@@ -96,6 +121,27 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
     return map;
   }, [game.chatGroups, game.groupMessages, game.transactions]);
 
+  const availableRounds = useMemo(
+    () => Array.from(new Set(decisions.map((d) => d.globalRound))).sort((a, b) => a - b),
+    [decisions]
+  );
+
+  const filteredTimeline = useMemo(() => {
+    const q = timelineSearch.trim().toLowerCase();
+    return [...decisions]
+      .reverse()
+      .filter((d) => {
+        if (timelinePlayer !== "all" && d.playerId !== timelinePlayer) return false;
+        if (timelineRound > 0 && d.globalRound !== timelineRound) return false;
+        if (timelineKeyOnly && !KEY_KINDS.has(d.kind)) return false;
+        if (q) {
+          const text = `${d.playerName} ${d.summary ?? ""} ${d.reasoning ?? ""} ${d.rawThinking ?? ""}`.toLowerCase();
+          if (!text.includes(q)) return false;
+        }
+        return true;
+      });
+  }, [decisions, timelinePlayer, timelineRound, timelineKeyOnly, timelineSearch]);
+
   if (game.isLabExperiment || aiPlayers.length === 0) return null;
 
   const thinkingCount = aiPlayers.filter(
@@ -103,6 +149,13 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
   ).length;
   const failureCount = aiPlayers.filter((p) => Boolean(game.aiFailures?.[p.id])).length;
   const totalTokens = aiPlayers.reduce((sum, p) => sum + (tokenUsage[p.id] ?? 0), 0);
+  const humanAvgWealth =
+    humanPlayers.length > 0
+      ? Math.round(humanPlayers.reduce((s, p) => s + p.wealth, 0) / humanPlayers.length)
+      : null;
+  const aiAvgWealth = Math.round(
+    aiPlayers.reduce((s, p) => s + p.wealth, 0) / aiPlayers.length
+  );
   const inOpeningNegotiation =
     game.phase === "INVESTMENT" &&
     typeof game.aiOpeningUntil === "number" &&
@@ -134,13 +187,14 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
       >
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
           <span style={{ fontWeight: 800, color: "#7dd3fc", fontSize: uiRem(0.92) }}>
-            🧠 AI 内心戏与消耗
+            🧠 AI 内心戏与实时对照
           </span>
           <span style={{ fontSize: uiRem(0.76), color: "#cbd5e1" }}>
-            在座 {aiPlayers.length} 名
+            在座 AI {aiPlayers.length} 名
+            {humanAvgWealth !== null ? ` · 🧑真人均富 ${humanAvgWealth} vs 🤖AI均富 ${aiAvgWealth}` : ""}
             {inOpeningNegotiation ? " · 🤝 开场谈判中" : ""}
             {thinkingCount > 0 ? ` · 思考中 ${thinkingCount} 名` : ""}
-            {` · 合计消耗 ${formatTokenCount(totalTokens)}`}
+            {` · 消耗 ${formatTokenCount(totalTokens)}`}
             {budget > 0 ? `（上限 ${formatBudgetLabel(budget)}/位）` : ""}
           </span>
           {failureCount > 0 && (
@@ -200,7 +254,7 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
                 gap: "0.75rem",
               }}
             >
@@ -214,6 +268,11 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
                 const modelShort = p.aiModelOverride
                   ? p.aiModelOverride.split("/").pop()
                   : p.aiModelLabel?.split("/").pop();
+                const shortE = p.investedShortEnergy ?? 0;
+                const totalE = p.investedLongEnergy + shortE + p.investedRiskEnergy;
+                const lPct = totalE > 0 ? Math.round((p.investedLongEnergy / totalE) * 100) : 0;
+                const sPct = totalE > 0 ? Math.round((shortE / totalE) * 100) : 0;
+                const rPct = totalE > 0 ? Math.max(0, 100 - lPct - sPct) : 0;
 
                 return (
                   <div
@@ -271,41 +330,24 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
                           : isThinking
                             ? "⏳ 思考中…"
                             : p.ready
-                              ? "✅ 已锁定"
+                              ? `✅ 已锁定 · 💰${p.wealth}`
                               : `💰 ${p.wealth}`}
                       </span>
                     </div>
 
-                    <div style={{ fontSize: uiRem(0.72), color: "#cbd5e1" }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          marginBottom: "0.2rem",
-                        }}
-                      >
-                        <span style={{ color: "#94a3b8" }}>本局消耗</span>
+                    {/* 投资风格迷你条 + 消耗 */}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", fontSize: uiRem(0.7) }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#94a3b8" }}>
+                        <span>风格：{totalE > 0 ? `长${lPct}% · 短${sPct}% · 风${rPct}%` : "尚未投资"}</span>
                         <span>
-                          {used.toLocaleString()}{" "}
-                          {budget > 0 ? `/ ${formatBudgetLabel(budget)} (${pct}%)` : "/ 不限"}
+                          {used.toLocaleString()} {budget > 0 ? `/ ${formatBudgetLabel(budget)} (${pct}%)` : ""}
                         </span>
                       </div>
-                      {budget > 0 && (
-                        <div
-                          style={{
-                            height: "4px",
-                            borderRadius: "9999px",
-                            background: "rgba(255,255,255,0.08)",
-                            overflow: "hidden",
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: `${pct}%`,
-                              height: "100%",
-                              background: pct > 85 ? "#f87171" : "#38bdf8",
-                            }}
-                          />
+                      {totalE > 0 && (
+                        <div style={{ height: "5px", borderRadius: "9999px", overflow: "hidden", display: "flex", background: "rgba(255,255,255,0.06)" }}>
+                          <div style={{ width: `${lPct}%`, background: "#3b82f6" }} />
+                          <div style={{ width: `${sPct}%`, background: "#10b981" }} />
+                          <div style={{ width: `${rPct}%`, background: "#f59e0b" }} />
                         </div>
                       )}
                     </div>
@@ -326,18 +368,44 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
                           fontSize: uiRem(0.68),
                           color: "#c084fc",
                           marginBottom: "0.15rem",
+                          display: "flex",
+                          justifyContent: "space-between",
                         }}
                       >
-                        🧠 心里想的
-                        {latest
-                          ? `（${DECISION_KIND_LABELS[latest.kind] || latest.kind} · 第${latest.globalRound}轮${latest.latencyMs ? ` · ${(latest.latencyMs / 1000).toFixed(1)}s` : ""}）`
-                          : ""}
+                        <span>
+                          🧠 心里想的
+                          {latest
+                            ? `（${DECISION_KIND_LABELS[latest.kind] || latest.kind} · 第${latest.globalRound}轮${latest.latencyMs ? ` · ${(latest.latencyMs / 1000).toFixed(1)}s` : ""}）`
+                            : ""}
+                        </span>
+                        {latest && KEY_KINDS.has(latest.kind) && (
+                          <span style={{ color: "#fde68a", fontWeight: 700 }}>⭐重点</span>
+                        )}
                       </div>
-                      <div>{latest?.reasoning || latest?.summary || "尚未产生思考记录"}</div>
+                      <div>{latest?.reasoning || translateSummary(latest?.summary) || "尚未产生思考记录"}</div>
                       {latest?.summary && latest?.reasoning && (
                         <div style={{ color: "#cbd5e1", fontSize: uiRem(0.68), marginTop: "0.2rem" }}>
-                          动作：{latest.summary}
+                          🎯 动作：{translateSummary(latest.summary)}
                         </div>
+                      )}
+                      {latest?.rawThinking && (
+                        <details style={{ marginTop: "0.25rem" }}>
+                          <summary style={{ cursor: "pointer", fontSize: uiRem(0.68), color: "#6ee7b7" }}>
+                            💭 查看原始思考过程 ({latest.rawThinking.length} 字)
+                          </summary>
+                          <div
+                            style={{
+                              marginTop: "0.2rem",
+                              maxHeight: "130px",
+                              overflowY: "auto",
+                              whiteSpace: "pre-wrap",
+                              color: "#d1fae5",
+                              fontSize: uiRem(0.68),
+                            }}
+                          >
+                            {latest.rawThinking}
+                          </div>
+                        </details>
                       )}
                     </div>
 
@@ -370,58 +438,111 @@ export const AdminAiObserverPanel: React.FC<Props> = ({ game }) => {
           )}
 
           {tab === "timeline" && (
-            <div
-              style={{
-                maxHeight: "320px",
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.45rem",
-              }}
-            >
-              {decisions.length === 0 ? (
-                <div style={{ color: "var(--color-text-muted)", fontSize: uiRem(0.8) }}>
-                  暂无 AI 决策记录
-                </div>
-              ) : (
-                [...decisions].reverse().map((d) => (
-                  <div
-                    key={d.id}
-                    style={{
-                      padding: "0.5rem 0.75rem",
-                      borderRadius: "0.55rem",
-                      background: "rgba(15,23,42,0.72)",
-                      border: "1px solid rgba(255,255,255,0.08)",
-                      fontSize: uiRem(0.75),
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "0.5rem",
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <span>
-                        <strong style={{ color: "#7dd3fc" }}>{d.playerName}</strong>
-                        <span style={{ color: "#94a3b8", marginLeft: "0.45rem" }}>
-                          第{d.globalRound}轮 · {DECISION_KIND_LABELS[d.kind] || d.kind}
-                          {d.summary ? ` · ${d.summary}` : ""}
-                        </span>
-                      </span>
-                      <span style={{ color: "#94a3b8", fontSize: uiRem(0.68) }}>
-                        {d.latencyMs ? `${(d.latencyMs / 1000).toFixed(1)}s` : ""}
-                        {d.totalTokens ? ` · ${d.totalTokens.toLocaleString()} tok` : ""}
-                      </span>
-                    </div>
-                    {d.reasoning && (
-                      <div style={{ color: "#e2e8f0", marginTop: "0.2rem" }}>{d.reasoning}</div>
-                    )}
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+              {/* 流水筛选条 */}
+              <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  className="input"
+                  value={timelinePlayer}
+                  onChange={(e) => setTimelinePlayer(e.target.value)}
+                  style={{ fontSize: uiRem(0.74), width: "auto" }}
+                >
+                  <option value="all">全部 AI ({aiPlayers.length})</option>
+                  {aiPlayers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="input"
+                  value={timelineRound}
+                  onChange={(e) => setTimelineRound(Number(e.target.value))}
+                  style={{ fontSize: uiRem(0.74), width: "auto" }}
+                >
+                  <option value={0}>全部轮次</option>
+                  {availableRounds.map((r) => (
+                    <option key={r} value={r}>
+                      第 {r} 轮
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${timelineKeyOnly ? "btn-primary" : "btn-ghost"}`}
+                  onClick={() => setTimelineKeyOnly((v) => !v)}
+                >
+                  {timelineKeyOnly ? "⭐ 只看重点" : "☆ 只看重点"}
+                </button>
+                <input
+                  type="search"
+                  className="input"
+                  value={timelineSearch}
+                  onChange={(e) => setTimelineSearch(e.target.value)}
+                  placeholder="搜关键词…"
+                  style={{ width: "11rem", fontSize: uiRem(0.74), marginLeft: "auto" }}
+                />
+              </div>
+
+              <div
+                style={{
+                  maxHeight: "340px",
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                }}
+              >
+                {filteredTimeline.length === 0 ? (
+                  <div style={{ color: "var(--color-text-muted)", fontSize: uiRem(0.8) }}>
+                    暂无匹配的 AI 决策记录
                   </div>
-                ))
-              )}
+                ) : (
+                  filteredTimeline.map((d) => {
+                    const isKey = KEY_KINDS.has(d.kind);
+                    return (
+                      <div
+                        key={d.id}
+                        style={{
+                          padding: "0.5rem 0.75rem",
+                          borderRadius: "0.55rem",
+                          background: "rgba(15,23,42,0.72)",
+                          border: isKey
+                            ? "1px solid rgba(251,191,36,0.3)"
+                            : "1px solid rgba(255,255,255,0.08)",
+                          fontSize: uiRem(0.75),
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: "0.5rem",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span>
+                            {isKey && <span style={{ color: "#fbbf24", marginRight: "0.3rem" }}>⭐</span>}
+                            <strong style={{ color: "#7dd3fc" }}>{d.playerName}</strong>
+                            <span style={{ color: "#94a3b8", marginLeft: "0.45rem" }}>
+                              第{d.globalRound}轮 · {DECISION_KIND_LABELS[d.kind] || d.kind}
+                              {d.summary ? ` · ${translateSummary(d.summary)}` : ""}
+                            </span>
+                          </span>
+                          <span style={{ color: "#94a3b8", fontSize: uiRem(0.68) }}>
+                            {d.latencyMs ? `${(d.latencyMs / 1000).toFixed(1)}s` : ""}
+                            {d.totalTokens ? ` · ${d.totalTokens.toLocaleString()} tok` : ""}
+                          </span>
+                        </div>
+                        {d.reasoning && (
+                          <div style={{ color: "#e2e8f0", marginTop: "0.2rem" }}>{d.reasoning}</div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>

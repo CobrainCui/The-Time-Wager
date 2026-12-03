@@ -204,3 +204,27 @@ test("硅基流动过滤未验证旧模型并返回实测 5 家高速默认阵�
     }
   );
 });
+
+test("DeepSeek 官方通道仅暴露官方模型，不返回硅基流动模型", () => {
+  withEnv(
+    {
+      AI_API_KEY: "sk-ds-official-test",
+      AI_BASE_URL: "https://api.deepseek.com",
+      AI_PROVIDER: "deepseek",
+      AI_MODEL: "deepseek-v4-pro",
+    },
+    () => {
+      const catalog = getProductAiModelCatalog();
+      assert.equal(catalog.keyConfigured, true);
+      assert.equal(catalog.isSiliconFlow, false);
+      assert.equal(catalog.defaultModel, "deepseek-v4-pro");
+      assert.deepEqual(catalog.defaultSeatModels, ["deepseek-v4-pro"]);
+      assert.deepEqual(catalog.suggestedModels, ["deepseek-v4-pro", "deepseek-flash"]);
+      assert.equal(catalog.modelPoolGroups.length, 1);
+      assert.equal(
+        catalog.suggestedModels.some((m) => m.includes("/")),
+        false
+      );
+    }
+  );
+});

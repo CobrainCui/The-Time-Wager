@@ -281,30 +281,112 @@ export function resolveAiModelConfigForPlayer(ai: {
   };
 }
 
+export function isDeepSeekOfficialConfig(
+  cfg: Pick<AiModelConfig, "provider" | "baseURL"> | null | undefined
+): boolean {
+  if (!cfg) return false;
+  const isSiliconFlow =
+    /siliconflow/i.test(cfg.provider) || /siliconflow\./i.test(cfg.baseURL ?? "");
+  if (isSiliconFlow) return false;
+  return /deepseek/i.test(cfg.provider) || /api\.deepseek\.com/i.test(cfg.baseURL ?? "");
+}
+
+/** 校验指定模型 ID 是否与当前座位通道兼容；兼容返回 null，否则返回大白话拦截原因。 */
+export function validateModelForConfig(
+  model: string,
+  cfg: Pick<AiModelConfig, "provider" | "baseURL"> | null | undefined
+): string | null {
+  const trimmed = model.trim();
+  if (!trimmed || !cfg) return null;
+  if (isDeepSeekOfficialConfig(cfg) && trimmed.includes("/")) {
+    return (
+      `当前服务器使用的是 DeepSeek 官方通道，仅支持 deepseek-v4-pro / deepseek-flash，` +
+      `不支持硅基流动模型「${trimmed}」；如需使用多厂商模型，请先在服务端配置 SILICONFLOW_API_KEY。`
+    );
+  }
+  return null;
+}
+
 /** 供产品版管理后台下拉选模型与测速使用（绝不含任何密钥）。 */
 export function getProductAiModelCatalog() {
   const shared = resolveSharedModelConfig();
-  const defaultSeatModels = resolveProductDefaultSeatModels();
   const isSiliconFlow = Boolean(
     shared &&
       (/siliconflow/i.test(shared.provider) ||
         /siliconflow\./i.test(shared.baseURL ?? ""))
   );
-  const suggested = new Set<string>(SILICONFLOW_ALL_MODEL_IDS);
-  if (shared?.model) suggested.add(shared.model);
+  const isDeepSeekOfficial = isDeepSeekOfficialConfig(shared);
+
+  const slotModels: string[] = [];
   for (let slot = 1; slot <= MAX_AI_PLAYER_SLOTS; slot++) {
     const slotCfg = resolveAiModelConfigForSlot(slot);
-    if (slotCfg?.model) suggested.add(slotCfg.model);
+    if (slotCfg?.model) slotModels.push(slotCfg.model);
   }
-  for (const m of defaultSeatModels) suggested.add(m);
+
+  let defaultSeatModels: string[];
+  let modelPoolGroups: typeof SILICONFLOW_MODEL_GROUPS;
+  const suggested = new Set<string>();
+
+  if (isSiliconFlow) {
+    defaultSeatModels = resolveProductDefaultSeatModels();
+    modelPoolGroups = SILICONFLOW_MODEL_GROUPS;
+    for (const m of SILICONFLOW_ALL_MODEL_IDS) suggested.add(m);
+    if (shared?.model) suggested.add(shared.model);
+    for (const m of slotModels) suggested.add(m);
+    for (const m of defaultSeatModels) suggested.add(m);
+  } else if (isDeepSeekOfficial && shared) {
+    defaultSeatModels = [shared.model];
+    const deepSeekOfficialModels = [
+      {
+        id: "deepseek-v4-pro",
+        label: "deepseek-v4-pro（官方深度旗舰）",
+        vendor: "深度求索 DeepSeek（官方直连）",
+      },
+      {
+        id: "deepseek-flash",
+        label: "deepseek-flash（官方高速版）",
+        vendor: "深度求索 DeepSeek（官方直连）",
+      },
+    ];
+    for (const m of [shared.model, ...slotModels]) {
+      if (m && !m.includes("/") && !deepSeekOfficialModels.some((item) => item.id === m)) {
+        deepSeekOfficialModels.push({
+          id: m,
+          label: m,
+          vendor: "深度求索 DeepSeek（官方直连）",
+        });
+      }
+    }
+    modelPoolGroups = [
+      {
+        vendor: "深度求索 DeepSeek（官方直连）",
+        models: deepSeekOfficialModels,
+      },
+    ];
+    for (const m of deepSeekOfficialModels) suggested.add(m.id);
+  } else {
+    const configuredModels = [...new Set([shared?.model, ...slotModels].filter((m): m is string => Boolean(m)))];
+    defaultSeatModels = shared?.model ? [shared.model] : [];
+    const vendorLabel = shared ? `当前通道（${shared.provider}）` : "未配置";
+    modelPoolGroups =
+      configuredModels.length > 0
+        ? [
+            {
+              vendor: vendorLabel,
+              models: configuredModels.map((id) => ({ id, label: id, vendor: vendorLabel })),
+            },
+          ]
+        : [];
+    for (const m of configuredModels) suggested.add(m);
+  }
 
   return {
     keyConfigured: shared !== null,
     provider: shared?.provider ?? "未配置",
     isSiliconFlow,
-    defaultModel: shared?.model ?? defaultSeatModels[0],
+    defaultModel: shared?.model ?? defaultSeatModels[0] ?? "",
     defaultSeatModels,
-    modelPoolGroups: SILICONFLOW_MODEL_GROUPS,
+    modelPoolGroups,
     suggestedModels: Array.from(suggested),
     defaultTokenBudgetPerGame: AI_CONFIG.tokenBudgetPerGame,
   };

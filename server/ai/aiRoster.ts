@@ -11,6 +11,7 @@ import {
   resolveAiModelConfigForPlayer,
   resolveAiModelConfigForSlot,
   resolveProductDefaultSeatModels,
+  validateModelForConfig,
 } from "./aiConfig.js";
 import {
   aiPersonaCatalog,
@@ -165,7 +166,8 @@ export function addAiPlayer(game: GameState, options: AddAiOptions = {}): AddAiR
   const index = countAiPlayers(game);
   const difficulty = normalizeDifficulty(options.difficulty);
   const slot = nextAiSlot(game);
-  if (AI_CONFIG.strictAgent && !resolveAiModelConfigForSlot(slot)) {
+  const slotBaseCfg = resolveAiModelConfigForSlot(slot);
+  if (AI_CONFIG.strictAgent && !slotBaseCfg) {
     return {
       ok: false,
       error:
@@ -179,6 +181,10 @@ export function addAiPlayer(game: GameState, options: AddAiOptions = {}): AddAiR
   const name = uniqueAiName(game, base);
   const id = uniquePlayerId(game);
   const modelOverride = resolveRequestedModelOverride(slot, options);
+  if (modelOverride) {
+    const modelErr = validateModelForConfig(modelOverride, slotBaseCfg);
+    if (modelErr) return { ok: false, error: modelErr };
+  }
 
   const player = newAiPlayer(id, name, difficulty, slot, modelOverride);
   game.players.push(player);
@@ -203,6 +209,11 @@ export function setAiPlayerModel(
     return { ok: false, error: "模型名称包含非法空白或字符" };
   }
   const slot = player.aiSlot ?? 1;
+  const baseCfg = resolveAiModelConfigForSlot(slot);
+  if (cleaned) {
+    const modelErr = validateModelForConfig(cleaned, baseCfg);
+    if (modelErr) return { ok: false, error: modelErr };
+  }
   const nextCfg = resolveAiModelConfigForPlayer({
     aiSlot: slot,
     aiModelOverride: cleaned || undefined,

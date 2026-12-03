@@ -23,7 +23,10 @@ import {
   HELP_INVESTMENT_ADVANCE_WHEN_ALL_LOCKED,
   HELP_INVESTMENT_SELF_UNLOCK,
 } from "../config/playerHelpReference";
-import { isInvestmentBuffLockout } from "../utils/investmentBuffLockout";
+import {
+  getBuffAvailableRemainingMs,
+  isInvestmentBuffLockout,
+} from "../utils/investmentBuffLockout";
 import {
   formatWealthHoldNote,
   playerAvailableWealth,
@@ -320,15 +323,37 @@ export const Investment: React.FC<Props> = ({
   const investmentsRef = useRef(investments);
   investmentsRef.current = investments;
   const clockSkewRef = useServerClockSkewRef(game.serverNow);
-  const [, lockoutTick] = useState(0);
+  const [buffAvailMs, setBuffAvailMs] = useState<number | null>(null);
 
   useEffect(() => {
-    if (game.phase !== "INVESTMENT" || !game.investmentEndsAt) return;
-    const id = window.setInterval(() => lockoutTick((t) => t + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [game.phase, game.investmentEndsAt]);
+    if (game.phase !== "INVESTMENT" || !game.investmentEndsAt) {
+      const id = window.setTimeout(() => setBuffAvailMs(null), 0);
+      return () => window.clearTimeout(id);
+    }
+    const update = () => {
+      setBuffAvailMs(getBuffAvailableRemainingMs(game, clockSkewRef.current));
+    };
+    const initId = window.setTimeout(update, 0);
+    const id = window.setInterval(update, 1000);
+    return () => {
+      window.clearTimeout(initId);
+      window.clearInterval(id);
+    };
+  }, [game, clockSkewRef]);
 
   const buffLockoutActive = isInvestmentBuffLockout(game, clockSkewRef.current);
+  const hasUsableInvestmentBuff = me.inventory.some((id) => id !== "buff_force_buy");
+  const showBuffLockoutSoonWarn =
+    !embed &&
+    game.phase === "INVESTMENT" &&
+    !me.ready &&
+    hasUsableInvestmentBuff &&
+    !buffLockoutActive &&
+    buffAvailMs != null &&
+    buffAvailMs > 0 &&
+    buffAvailMs <= 60_000;
+  const buffLockoutSoonSecs =
+    buffAvailMs != null ? Math.max(1, Math.ceil(buffAvailMs / 1000)) : 0;
   const canSelfUnlock =
     game.phase === "INVESTMENT" &&
     !!game.investmentEndsAt &&
@@ -804,6 +829,25 @@ export const Investment: React.FC<Props> = ({
           paddingRight: "1rem",
         }}
       >
+        {showBuffLockoutSoonWarn && (
+          <div
+            role="status"
+            style={{
+              background: "rgba(245,158,11,0.12)",
+              border: "1px solid rgba(245,158,11,0.4)",
+              borderRadius: "0.875rem",
+              padding: "0.55rem 1rem",
+              marginBottom: "0.85rem",
+              color: "#fcd34d",
+              fontSize: uiRem(0.82),
+              fontWeight: 700,
+              textAlign: "center",
+            }}
+          >
+            ⏳ 道具将在 {buffLockoutSoonSecs} 秒后停用（倒计时最后 2 分钟不可使用）
+          </div>
+        )}
+
         {buffLockoutActive && !embed && game.phase === "INVESTMENT" && (
           <div
             role="status"

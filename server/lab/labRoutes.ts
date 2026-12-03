@@ -10,6 +10,7 @@ import {
   contentDispositionAttachment,
   safeExportBasename,
 } from "./labExport.js";
+import { buildLabSessionReplay } from "../export/sessionReplay.js";
 import {
   getLabConfigSummary,
   getLabLiveStatus,
@@ -137,6 +138,29 @@ export function registerLabAdminRoutes(app: express.Express): void {
       return;
     }
     res.json(session);
+  });
+
+  app.get("/api/admin/lab/sessions/:sessionId/replay", requireAdminToken, (req, res) => {
+    const sessionId = String(req.params.sessionId ?? "").trim();
+    const session = getLabSessionById(sessionId);
+    if (!session) {
+      res.status(404).json({ error: "实验场次不存在" });
+      return;
+    }
+    res.json(buildLabSessionReplay(session));
+  });
+
+  app.get("/api/admin/lab/comparison", requireAdminToken, (req, res) => {
+    const rawIds = String(req.query.runIds ?? "").trim();
+    const runIds = rawIds ? rawIds.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const includeMock = String(req.query.includeMock ?? "0") === "1";
+
+    const allRuns = listAllLabRunsRaw();
+    const selectedRuns =
+      runIds.length > 0 ? allRuns.filter((r) => runIds.includes(r.runId)) : allRuns;
+    const sessions = listLabSessionsByRunIds(selectedRuns.map((r) => r.runId));
+    const analysis = buildLabComparisonAnalysis(selectedRuns, sessions, { includeMock });
+    res.json(analysis);
   });
 
   app.get(

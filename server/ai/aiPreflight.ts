@@ -87,8 +87,15 @@ function isTransientPreflightError(error: unknown): boolean {
 
 function isParamBadRequest(error: unknown): boolean {
   const status = (error as { status?: number } | undefined)?.status;
-  if (status === 400) return true;
   const message = error instanceof Error ? error.message : String(error);
+  if (
+    /supported API model names|model[_\s-]*not[_\s-]*found|does not exist|invalid.*model|unknown.*model|insufficient|unauthorized|authentication|api[_\s-]*key|\b401\b|\b402\b|\b403\b/i.test(
+      message
+    )
+  ) {
+    return false;
+  }
+  if (status === 400) return true;
   return /\b400\b|invalid.*param|unknown.*field|extra_forbidden|unrecognized|enable_thinking/i.test(
     message
   );

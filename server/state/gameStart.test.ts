@@ -97,3 +97,14 @@ test("4 名真人 + AI 设为 0：不需要任何 AI 也能开局", () => {
   assert.equal(result.added, 0);
   assert.equal(game.players.length, 4);
 });
+
+test("新房默认 aiSeats 为 0 且不设置自动开局倒计时", () => {
+  const game = createInitialGame("default-no-ai", []);
+  assert.equal(game.aiSeats, 0);
+  assert.equal(game.targetSeats, 6);
+  assert.equal(game.autoStartAt, undefined);
+  assert.equal(game.autoStartCancelled, true);
+  game.players = [human("p1")];
+  const result = ensureAiSeatsFilled(game);
+  assert.equal(result.ok, false);
+});

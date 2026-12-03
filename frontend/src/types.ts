@@ -183,8 +183,9 @@ export interface Player {
 
   totalEnergyConsumed: number; 
   wealthHistory: number[];     
-  investedRiskEnergy: number;  
-  investedLongEnergy: number;  
+  investedRiskEnergy: number;
+  investedLongEnergy: number;
+  investedShortEnergy?: number;
   socialRank: 'A' | 'B' | 'C' | 'D' | 'E' | null;
   socialRankSource?: "auto" | "admin";
   socialRankReason?: string;
@@ -334,6 +335,7 @@ export interface ProductAiDecision {
     | "unlock_reinvest";
   model?: string;
   reasoning: string;
+  rawThinking?: string;
   summary?: string;
   totalTokens?: number;
   latencyMs?: number;
@@ -385,8 +387,10 @@ export interface GameState {
 
   /** 等待房房主（第一个进房的真人）：可设置 AI 人数并直接开局 */
   roomOwnerId?: string;
-  /** 房主选择的 AI 座位数（0–5）；未设置时按补满 6 席 */
+  /** 房主选择的 AI 座位数（0–5）；默认 0 */
   aiSeats?: number;
+  /** 房主选择的目标人数（4 / 5 / 6 人局） */
+  targetSeats?: number;
   /** 房主选择的 AI 难度 */
   aiDifficulty?: "easy" | "normal" | "hard";
   /** 房主手动取消了 30 秒自动开局（想等朋友） */

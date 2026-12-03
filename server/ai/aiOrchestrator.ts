@@ -680,6 +680,7 @@ function recordAiDecision(
   entry: {
     kind: ProductAiDecision["kind"];
     reasoning?: string;
+    rawThinking?: string;
     summary?: string;
     model?: string;
     totalTokens?: number;
@@ -687,6 +688,7 @@ function recordAiDecision(
   }
 ): void {
   const list = (game.aiDecisions ??= []);
+  const rawThinking = typeof entry.rawThinking === "string" ? entry.rawThinking.trim().slice(0, 6000) : "";
   list.push({
     id: `aid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: now(),
@@ -699,12 +701,13 @@ function recordAiDecision(
     kind: entry.kind,
     model: entry.model ?? modelConfigFor(ai)?.model ?? ai.aiModelLabel,
     reasoning: String(entry.reasoning ?? "").replace(/\s+/g, " ").trim().slice(0, 600),
+    ...(rawThinking ? { rawThinking } : {}),
     ...(entry.summary ? { summary: entry.summary.slice(0, 240) } : {}),
     ...(typeof entry.totalTokens === "number" ? { totalTokens: entry.totalTokens } : {}),
     ...(typeof entry.latencyMs === "number" ? { latencyMs: entry.latencyMs } : {}),
   });
-  if (list.length > 300) {
-    game.aiDecisions = list.slice(-300);
+  if (list.length > 1000) {
+    game.aiDecisions = list.slice(-1000);
   }
 }
 
@@ -828,6 +831,17 @@ async function triggerAiOpeningChat(
     }
     if (!result.ok || !result.data) {
       setAiChatStatus(game, channelKey, ai, "clear", io);
+      const errMsg = result.error ?? "模型无有效返回";
+      logWarn(state, `${ai.name} 开场发言失败：${errMsg}`);
+      recordAiDecision(game, ai, {
+        kind: "opening_chat",
+        reasoning: errMsg,
+        summary: `⚠️ 开场发言失败（${errMsg.slice(0, 80)}）`,
+        model: cfg.model,
+        totalTokens: result.usage?.totalTokens,
+        latencyMs: result.latencyMs,
+      });
+      if (io) broadcastUpdate(io, game);
       return;
     }
     markAiPreflightOk(ai);
@@ -863,6 +877,7 @@ async function triggerAiOpeningChat(
     recordAiDecision(game, ai, {
       kind: "opening_chat",
       reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
+      rawThinking: result.rawThinking,
       summary: posted ? `全场开场：「${rawReply.slice(0, 32)}」` : "开场保持观察",
       model: cfg.model,
       totalTokens: result.usage?.totalTokens,
@@ -1072,6 +1087,7 @@ async function resolveAiIncomingTransfers(
         recordAiDecision(game, ai, {
           kind: "transfer",
           reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
+          rawThinking: result.rawThinking,
           summary: `${accept ? "接收" : "退回"} ${tx.fromName} 转账 ${tx.amount}${replyText ? ` · 回复「${replyText.slice(0, 24)}」` : ""}`,
           model: modelConfig.model,
           totalTokens: result.usage?.totalTokens,
@@ -1310,7 +1326,8 @@ async function processAiDmBatch(
   io: Server | null
 ): Promise<void> {
   const state = getRoomState(game);
-  const originPhaseKey = phaseKey(game);
+  const originPhase = game.phase;
+  const originRound = game.globalRound;
   const dmKey = `dm:${fromPlayerId}:${ai.id}`;
   try {
     if (!isChatPhaseAllowed(game) || (game.safetyCrisisUntil ?? 0) > now()) {
@@ -1343,12 +1360,28 @@ async function processAiDmBatch(
     );
     await ensureMinimumElapsed(firstAt, AI_CONFIG.dmDelayMinMs, AI_CONFIG.dmDelayMaxMs);
 
-    if (!game.players.some((p) => p.id === ai.id) || !isChatPhaseAllowed(game) || phaseKey(game) !== originPhaseKey) {
+    if (
+      !game.players.some((p) => p.id === ai.id) ||
+      !isChatPhaseAllowed(game) ||
+      game.phase !== originPhase ||
+      game.globalRound !== originRound
+    ) {
       setAiChatStatus(game, dmKey, ai, "clear", io);
       return;
     }
     if (!result.ok || !result.data) {
       setAiChatStatus(game, dmKey, ai, "clear", io);
+      const errMsg = result.error ?? "模型无有效返回";
+      logWarn(state, `${ai.name} 私信回复失败：${errMsg}`);
+      recordAiDecision(game, ai, {
+        kind: "dm_reply",
+        reasoning: errMsg,
+        summary: `⚠️ 私信回复失败（${errMsg.slice(0, 80)}）`,
+        model: modelConfig.model,
+        totalTokens: result.usage?.totalTokens,
+        latencyMs: result.latencyMs,
+      });
+      if (io) broadcastUpdate(io, game);
       return;
     }
 
@@ -1421,6 +1454,7 @@ async function processAiDmBatch(
     recordAiDecision(game, ai, {
       kind: "dm_reply",
       reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
+      rawThinking: result.rawThinking,
       summary:
         !wantsSilent && reply
           ? `私信→${sender.name}：「${reply.slice(0, 32)}」`
@@ -1539,7 +1573,8 @@ async function processAiGroupBatch(
   io: Server | null
 ): Promise<void> {
   const state = getRoomState(game);
-  const originPhaseKey = phaseKey(game);
+  const originPhase = game.phase;
+  const originRound = game.globalRound;
   const channelKey = `group:${groupId}`;
   const group = (game.chatGroups ?? []).find((g) => g.id === groupId);
   if (!group) return;
@@ -1625,12 +1660,27 @@ async function processAiGroupBatch(
       await ensureMinimumElapsed(stepIndex === 0 ? batch.firstAt : callStart, minWait, maxWait);
       stepIndex += 1;
 
-      if (!isChatPhaseAllowed(game) || phaseKey(game) !== originPhaseKey || (game.safetyCrisisUntil ?? 0) > now()) {
+      if (
+        !isChatPhaseAllowed(game) ||
+        game.phase !== originPhase ||
+        game.globalRound !== originRound ||
+        (game.safetyCrisisUntil ?? 0) > now()
+      ) {
         setAiChatStatus(game, channelKey, ai, "clear", io, false);
         continue;
       }
       if (!result.ok || !result.data) {
         setAiChatStatus(game, channelKey, ai, "clear", io, false);
+        const errMsg = result.error ?? "模型无有效返回";
+        logWarn(state, `${ai.name} 群聊回复失败：${errMsg}`);
+        recordAiDecision(game, ai, {
+          kind: "group_chat",
+          reasoning: errMsg,
+          summary: `⚠️ [${group.kind === "public" ? "全场" : group.name}] 回复失败（${errMsg.slice(0, 80)}）`,
+          model: cfg.model,
+          totalTokens: result.usage?.totalTokens,
+          latencyMs: result.latencyMs,
+        });
         continue;
       }
 
@@ -1675,6 +1725,7 @@ async function processAiGroupBatch(
       recordAiDecision(game, ai, {
         kind: "group_chat",
         reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
+        rawThinking: result.rawThinking,
         summary: posted
           ? `[${group.kind === "public" ? "全场" : group.name}] 「${rawReply.slice(0, 32)}」`
           : `[${group.kind === "public" ? "全场" : group.name}] 保持沉默`,
@@ -1776,8 +1827,22 @@ export function handleAiGroupCreated(
           idx === 0 ? 3_200 : 1_800
         );
 
-        if (!result.ok || !result.data || !isChatPhaseAllowed(game) || phaseKey(game) !== originPhaseKey) {
+        if (!isChatPhaseAllowed(game) || phaseKey(game) !== originPhaseKey) {
           setAiChatStatus(game, channelKey, ai, "clear", io, false);
+          continue;
+        }
+        if (!result.ok || !result.data) {
+          setAiChatStatus(game, channelKey, ai, "clear", io, false);
+          const errMsg = result.error ?? "模型无有效返回";
+          logWarn(state, `${ai.name} 入群欢迎失败：${errMsg}`);
+          recordAiDecision(game, ai, {
+            kind: "group_welcome",
+            reasoning: errMsg,
+            summary: `⚠️ 入群[${group.name}] 回复失败（${errMsg.slice(0, 80)}）`,
+            model: cfg.model,
+            totalTokens: result.usage?.totalTokens,
+            latencyMs: result.latencyMs,
+          });
           continue;
         }
         markAiPreflightOk(ai);
@@ -1811,6 +1876,7 @@ export function handleAiGroupCreated(
         recordAiDecision(game, ai, {
           kind: "group_welcome",
           reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
+          rawThinking: result.rawThinking,
           summary: posted
             ? `入群[${group.name}]：「${rawReply.slice(0, 32)}」`
             : `入群[${group.name}] 保持沉默`,
@@ -2124,14 +2190,12 @@ async function decideInvestmentPlan(
   failure?: string;
   totalTokens?: number;
   latencyMs?: number;
+  rawThinking?: string;
 }> {
   const modelConfig = modelConfigFor(ai);
-  // normal/hard 默认开启轻度思考，超时自动切极速重试；easy 或 AI_INVEST_THINKING=false 保持极速。
+  // 三档全量上调一档：easy=轻度思考，normal=深度思考，hard=更充裕的博弈推演；AI_INVEST_THINKING=false 可强制关闭。
   const explicitInvestThink = (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase();
-  const useLightThinking =
-    explicitInvestThink === "false"
-      ? false
-      : explicitInvestThink === "true" || profile.difficulty !== "easy";
+  const useLightThinking = explicitInvestThink !== "false";
   if (!modelConfig) {
     if (pausesOnAiFailure(game)) {
       return { plan: null, usedLlm: false, failure: "该座位未配置可用模型" };
@@ -2140,14 +2204,16 @@ async function decideInvestmentPlan(
     const observation = buildAiObservation(game, ai);
     const memDigest = syncSettlementMemories(game, ai, state);
     const investPrompt = buildInvestmentPrompt(observation, profile, memDigest);
+    const thinkingBudget =
+      profile.difficulty === "hard" ? 1280 : profile.difficulty === "normal" ? 896 : 384;
     const result = await askProductAiWithFallback(buildSystemPrompt(profile), investPrompt, {
       config: modelConfig,
       label: `invest-r${game.globalRound}`,
       thinking: useLightThinking
         ? {
-            thinkingBudget: profile.difficulty === "hard" ? 896 : 384,
-            reasoningEffort: "low",
-            timeoutMs: Math.min(22_000, Math.max(15_000, AI_CONFIG.decisionTimeoutMs)),
+            thinkingBudget,
+            reasoningEffort: profile.difficulty === "hard" ? "medium" : "low",
+            timeoutMs: Math.min(24_000, Math.max(15_000, AI_CONFIG.decisionTimeoutMs)),
             maxOutputTokens: 4_096,
           }
         : undefined,
@@ -2199,7 +2265,13 @@ async function decideInvestmentPlan(
                 profile
               );
               if (sumInvestment(retryPlan.investment) > 0) {
-                return { plan: retryPlan, usedLlm: true, totalTokens, latencyMs };
+                return {
+                  plan: retryPlan,
+                  usedLlm: true,
+                  totalTokens,
+                  latencyMs,
+                  rawThinking: retry.rawThinking || result.rawThinking,
+                };
               }
             }
           }
@@ -2208,22 +2280,42 @@ async function decideInvestmentPlan(
           }
           logWarn(state, `${ai.name} 模型两次都没有分配精力，改用本地保守方案`);
         }
-        const fallback = buildFallbackInvestmentPlan(game, ai, profile);
+        const fallback = buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false });
         sanitized.investment = fallback.investment;
         if (sanitized.coffee <= 0) sanitized.coffee = fallback.coffee;
+        return {
+          plan: sanitized,
+          usedLlm: true,
+          failure: "模型未分配精力，已用本地投资兜底",
+          totalTokens,
+          latencyMs,
+          rawThinking: result.rawThinking,
+        };
       }
-      return { plan: sanitized, usedLlm: true, totalTokens, latencyMs };
+      return { plan: sanitized, usedLlm: true, totalTokens, latencyMs, rawThinking: result.rawThinking };
     }
     const reason = result.error ?? "模型未返回有效 JSON";
     if (pausesOnAiFailure(game)) {
       return { plan: null, usedLlm: false, failure: reason };
     }
     logWarn(state, `${ai.name} 模型失败，改用本地策略：${reason}`);
+    return {
+      plan: buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false }),
+      usedLlm: false,
+      failure: reason,
+      totalTokens: result.usage?.totalTokens,
+      latencyMs: result.latencyMs,
+    };
   }
+  const reason = modelConfig ? "本局 token 预算已用尽" : "该座位未配置可用模型";
   if (pausesOnAiFailure(game)) {
-    return { plan: null, usedLlm: false, failure: "本局 token 预算已用尽或模型不可用" };
+    return { plan: null, usedLlm: false, failure: reason };
   }
-  return { plan: buildFallbackInvestmentPlan(game, ai, profile), usedLlm: false };
+  return {
+    plan: buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false }),
+    usedLlm: false,
+    failure: reason,
+  };
 }
 
 async function runInvestmentTurn(
@@ -2277,7 +2369,7 @@ async function runInvestmentTurn(
       if (!game.players.some((p) => p.id === ai.id)) return false;
     }
 
-    const { plan, usedLlm, failure, totalTokens, latencyMs } = decision;
+    const { plan, usedLlm, failure, totalTokens, latencyMs, rawThinking } = decision;
     if (!plan) {
       state.forced.add(ai.id);
       recordAiFailure(game, ai, io, failure ?? "模型决策失败", "model_error");
@@ -2287,23 +2379,36 @@ async function runInvestmentTurn(
     if (!INVEST_PHASES.has(game.phase) || ai.ready) return false;
 
     const acted = applyInvestmentPlan(game, ai, plan, state, io);
-    if (usedLlm) {
-      const investPairs = Object.entries(plan.investment ?? {})
-        .filter(([, v]) => Number(v) > 0)
-        .map(([pid, v]) => {
-          const proj = game.activeProjects.find((p) => p.id === Number(pid));
-          return `${proj?.name ?? `#${pid}`}:${v}`;
-        });
-      const summaryParts: string[] = [];
-      if (investPairs.length > 0) summaryParts.push(`投 ${investPairs.join("、")}`);
-      if ((plan.coffee ?? 0) > 0) summaryParts.push(`咖啡×${plan.coffee}`);
-      const cards = plan.useCards?.length ? plan.useCards : plan.useCard ? [plan.useCard] : [];
-      if (cards.length > 0) summaryParts.push(`道具 ${cards.map((c) => c.cardId).join("、")}`);
-      if (plan.transfer && plan.transfer.amount > 0) summaryParts.push(`转账 ${plan.transfer.amount}`);
+    const investPairs = Object.entries(plan.investment ?? {})
+      .filter(([, v]) => Number(v) > 0)
+      .map(([pid, v]) => {
+        const proj = game.activeProjects.find((p) => p.id === Number(pid));
+        return `${proj?.name ?? `#${pid}`}:${v}`;
+      });
+    const summaryParts: string[] = [];
+    if (investPairs.length > 0) summaryParts.push(`投 ${investPairs.join("、")}`);
+    if ((plan.coffee ?? 0) > 0) summaryParts.push(`咖啡×${plan.coffee}`);
+    const cards = plan.useCards?.length ? plan.useCards : plan.useCard ? [plan.useCard] : [];
+    if (cards.length > 0) summaryParts.push(`道具 ${cards.map((c) => c.cardId).join("、")}`);
+    if (plan.transfer && plan.transfer.amount > 0) summaryParts.push(`转账 ${plan.transfer.amount}`);
+    const investSummary = summaryParts.join(" · ") || "空过本轮";
+
+    if (!usedLlm && failure) {
+      recordAiFailure(game, ai, io, failure, "model_error");
+      recordAiDecision(game, ai, {
+        kind: "investment",
+        reasoning: `模型调用失败，自动使用兜底投资：${failure}`,
+        rawThinking,
+        summary: `⚠️ 模型失败（已兜底）· ${investSummary}`,
+        totalTokens,
+        latencyMs,
+      });
+    } else if (usedLlm) {
       recordAiDecision(game, ai, {
         kind: "investment",
         reasoning: plan.reasoning || "",
-        summary: summaryParts.join(" · ") || "空过本轮",
+        rawThinking,
+        summary: failure ? `⚠️ ${failure} · ${investSummary}` : investSummary,
         totalTokens,
         latencyMs,
       });
@@ -2365,13 +2470,14 @@ async function decideAuctionPlan(
   failure?: string;
   totalTokens?: number;
   latencyMs?: number;
+  rawThinking?: string;
 }> {
   const modelConfig = modelConfigFor(ai);
   if (modelConfig && hasUsableBudget(state, ai, game)) {
     const observation = buildAiObservation(game, ai);
     const memDigest = syncSettlementMemories(game, ai, state);
-    const useHardThinking =
-      profile.difficulty === "hard" &&
+    const useAuctionThinking =
+      profile.difficulty !== "easy" &&
       (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase() !== "false";
     const result = await askProductAiWithFallback(
       buildSystemPrompt(profile),
@@ -2380,10 +2486,10 @@ async function decideAuctionPlan(
         config: modelConfig,
         label: `auction-e${game.currentEra}`,
         signal,
-        thinking: useHardThinking
+        thinking: useAuctionThinking
           ? {
-              thinkingBudget: 384,
-              reasoningEffort: "low",
+              thinkingBudget: profile.difficulty === "hard" ? 640 : 384,
+              reasoningEffort: profile.difficulty === "hard" ? "medium" : "low",
               timeoutMs: 14_000,
               maxOutputTokens: 2_400,
             }
@@ -2405,6 +2511,7 @@ async function decideAuctionPlan(
           usedLlm: true,
           totalTokens: result.usage?.totalTokens,
           latencyMs: result.latencyMs,
+          rawThinking: result.rawThinking,
         };
       }
       if (AI_CONFIG.strictAgent) {
@@ -2500,7 +2607,17 @@ async function runAuctionTurn(
         if (game.autoHostEnabled) {
           lot.passed = true;
           lot.doneSignature = auctionSignature(game);
-          logWarn(state, `${ai.name} 拍卖响应异常（${decided.failure ?? "未知"}），自动跳过本张拍品`);
+          const errMsg = decided.failure ?? "未知";
+          logWarn(state, `${ai.name} 拍卖响应异常（${errMsg}），自动跳过本张拍品`);
+          recordAiFailure(game, ai, io, errMsg, "model_error");
+          recordAiDecision(game, ai, {
+            kind: "auction",
+            reasoning: errMsg,
+            summary: `⚠️ 拍卖失败跳过 ${focus}（${errMsg.slice(0, 80)}）`,
+            totalTokens: decided.totalTokens,
+            latencyMs: decided.latencyMs,
+          });
+          if (io) broadcastUpdate(io, game);
           return false;
         }
         state.forced.add(ai.id);
@@ -2572,6 +2689,7 @@ async function runAuctionTurn(
         recordAiDecision(game, ai, {
           kind: "auction",
           reasoning: plan.reasoning || "",
+          rawThinking: decided.rawThinking,
           summary: aucSummary,
           totalTokens: decided.totalTokens,
           latencyMs: decided.latencyMs,
@@ -2717,6 +2835,7 @@ export async function ensureAiCommunityNaming(
           recordAiDecision(game, namer, {
             kind: "community_name",
             reasoning: typeof parsedName?.reasoning === "string" ? parsedName.reasoning : "",
+            rawThinking: result.rawThinking,
             summary: `命名社区「${name}」`,
             model: modelConfig.model,
             totalTokens: result.usage?.totalTokens,
@@ -2963,7 +3082,7 @@ function ensureAiProgressInner(game: GameState, io: Server | null): boolean {
     try {
       if (INVEST_PHASES.has(game.phase)) {
         const profile = profileForPlayer(ai);
-        const plan = buildFallbackInvestmentPlan(game, ai, profile);
+        const plan = buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false });
         applyInvestmentPlan(game, ai, plan, state, io);
       } else if (!ai.ready) {
         togglePlayerReady(game, ai.id);

@@ -230,6 +230,8 @@ export function serializeGameForClient(
       const {
         socketId: _socketId,
         reconnectToken: _reconnectToken,
+        accountId: _accountId,
+        accountUsername: _accountUsername,
         preSubmitInvestmentDraft: _preSubmit,
         receivedRoundEnergy: _receivedRoundEnergy,
         buffRoundNotes,

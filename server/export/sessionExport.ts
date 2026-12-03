@@ -6,6 +6,7 @@ import { getCommunityLeaderboard } from "../state/communityLeaderboard.js";
 import { eraCards } from "../data/game_data.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
 import { computeWealthRanks } from "../util/playerRank.js";
+import { buffCardName, formatLocalTime, styleWorksheet } from "./excelStyle.js";
 
 type ProjectListKind = "active" | "completed" | "uncompleted";
 
@@ -38,6 +39,8 @@ function playerExportRow(p: Player, game: GameState) {
   return {
     id: p.id,
     name: p.name,
+    accountId: p.accountId ?? "",
+    accountUsername: p.accountUsername ?? "",
     isAI: p.isAI ?? false,
     aiPersona: p.aiPersona ?? "",
     aiDifficulty: p.aiDifficulty ?? "",
@@ -130,6 +133,8 @@ export function buildSessionExport(game: GameState) {
     })),
     settlementHistory: tel.settlementHistory,
     events: tel.events,
+    aiDecisions: game.aiDecisions ?? [],
+    aiTokenUsage: game.aiTokenUsage ?? {},
     logs: game.logs,
     globalLeaderboard: getCommunityLeaderboard(),
   };
@@ -141,6 +146,51 @@ export function sanitizeCell(value: unknown): unknown {
   return value;
 }
 
+const META_ZH_LABELS: Record<string, string> = {
+  exportSchemaVersion: "导出数据结构版本",
+  analysisWeightsVersion: "分析权重版本",
+  roomId: "房间号",
+  sessionId: "场次ID",
+  communityName: "社区名称",
+  playerCount: "总人数",
+  aiPlayerCount: "AI玩家数",
+  humanPlayerCount: "真人玩家数",
+  energyTableSize: "精力表人数档",
+  eraSequence: "时代顺序编号",
+  eraThemeNames: "时代主题序列",
+  eraTheme: "终局时代主题",
+  phase: "最终阶段",
+  currentEra: "当前时代",
+  roundInEra: "时代内轮次",
+  globalRound: "全局轮次",
+  sessionStartedAt: "开局时间",
+  exportedAt: "导出时间",
+};
+
+const AI_DECISION_KIND_LABELS: Record<string, string> = {
+  investment: "投资与道具",
+  auction: "拍卖出价",
+  transfer: "转账表态",
+  dm_reply: "私信回复",
+  group_chat: "群聊发言",
+  group_welcome: "入群招呼",
+  opening_chat: "开场冒泡",
+  community_name: "社区命名",
+  unlock_reinvest: "解锁重投",
+};
+
+const PROJECT_TYPE_LABELS: Record<string, string> = {
+  long: "长期项目",
+  short: "短期项目",
+  risk: "风险项目",
+};
+
+const PROJECT_LIST_LABELS: Record<string, string> = {
+  active: "进行中",
+  completed: "已完成",
+  uncompleted: "未完成/过期",
+};
+
 function addSheet(wb: ExcelJS.Workbook, name: string, rows: Record<string, unknown>[]): void {
   const ws = wb.addWorksheet(name);
   const headers = Object.keys(rows[0] ?? { 提示: "" });
@@ -148,22 +198,32 @@ function addSheet(wb: ExcelJS.Workbook, name: string, rows: Record<string, unkno
   for (const row of rows) {
     ws.addRow(row);
   }
+  styleWorksheet(ws);
 }
 
 export async function buildSessionWorkbook(
   exportData: ReturnType<typeof buildSessionExport>
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
+  const playerNameById = new Map(exportData.players.map((p) => [p.id, p.name]));
 
   const metaRows = Object.entries(exportData.meta).map(([k, v]) => ({
+    中文说明: META_ZH_LABELS[k] ?? k,
     字段: k,
-    值: sanitizeCell(typeof v === "object" ? JSON.stringify(v) : v),
+    值: sanitizeCell(
+      (k === "sessionStartedAt" || k === "exportedAt") && typeof v === "number"
+        ? formatLocalTime(v)
+        : typeof v === "object"
+          ? JSON.stringify(v)
+          : v
+    ),
   }));
   addSheet(wb, "概览", metaRows);
 
   const playerSheet = exportData.players.map((p) => ({
     玩家ID: p.id,
     昵称: sanitizeCell(p.name),
+    玩家类型: p.isAI ? "AI" : "真人",
     AI: p.isAI,
     AI人格: sanitizeCell(p.aiPersona),
     AI难度: sanitizeCell(p.aiDifficulty),
@@ -173,7 +233,7 @@ export async function buildSessionWorkbook(
     精力: p.energy,
     排名: p.rank,
     社交档: p.socialRank,
-    社交档来源: p.socialRankSource || "",
+    社交档来源: p.socialRankSource === "admin" ? "人工评定" : p.socialRankSource === "auto" ? "自动评定" : "",
     社交档依据: sanitizeCell(p.socialRankReason || ""),
     长期精力: p.investedLongEnergy,
     短期精力: p.investedShortEnergy,
@@ -184,9 +244,32 @@ export async function buildSessionWorkbook(
   }));
   addSheet(wb, "玩家", playerSheet.length ? playerSheet : [{ 提示: "无玩家" }]);
 
+  const aiDecisionRows = (exportData.aiDecisions ?? []).map((d) => ({
+    时间: formatLocalTime(d.timestamp),
+    时代: d.era,
+    全局轮: d.globalRound,
+    阶段: d.phase,
+    玩家: sanitizeCell(d.playerName),
+    模型: sanitizeCell(d.model ?? ""),
+    决策类型: AI_DECISION_KIND_LABELS[d.kind] ?? d.kind,
+    动作摘要: sanitizeCell(d.summary ?? ""),
+    决策理由: sanitizeCell(d.reasoning ?? ""),
+    原始思考过程: sanitizeCell(d.rawThinking ?? ""),
+    消耗Token: d.totalTokens ?? "",
+    延迟毫秒: d.latencyMs ?? "",
+  }));
+  addSheet(
+    wb,
+    "AI决策与内心戏",
+    aiDecisionRows.length ? aiDecisionRows : [{ 提示: "本局无 AI 决策记录（纯真人局或旧档）" }]
+  );
+
   const eventRows = exportData.events.map((e) => ({
-    时间: new Date(e.timestamp).toISOString(),
+    时间: formatLocalTime(e.timestamp),
+    时代: e.era ?? "",
+    全局轮: e.globalRound ?? "",
     类型: e.type,
+    玩家: sanitizeCell(e.playerId ? playerNameById.get(e.playerId) ?? e.playerId : ""),
     玩家ID: e.playerId ?? "",
     详情: sanitizeCell(JSON.stringify(e.payload)),
   }));
@@ -203,7 +286,8 @@ export async function buildSessionWorkbook(
           时代内轮: round.roundInEra,
           项目ID: res.projectId,
           项目: sanitizeCell(res.name),
-          项目类型: res.type,
+          项目类型: PROJECT_TYPE_LABELS[res.type] ?? res.type,
+          玩家: sanitizeCell(playerNameById.get(pid) ?? pid),
           玩家ID: pid,
           投入: invest,
           收益: gain?.total ?? 0,
@@ -224,18 +308,18 @@ export async function buildSessionWorkbook(
   addSheet(wb, "结算", settlementRows.length ? settlementRows : [{ 提示: "无结算" }]);
 
   const txRows = exportData.transactions.map((t) => ({
-    时间: new Date(t.timestamp).toISOString(),
+    时间: formatLocalTime(t.timestamp),
     发起: sanitizeCell(t.fromName),
     接收: sanitizeCell(t.toName),
     金额: t.amount,
     备注: sanitizeCell(t.note),
-    状态: t.status,
+    状态: t.status === "accepted" ? "已接收" : t.status === "rejected" ? "已退回" : "待处理",
   }));
   addSheet(wb, "转账", txRows.length ? txRows : [{ 提示: "无转账" }]);
 
   const groupNameById = new Map((exportData.chatGroups ?? []).map((g) => [g.id, g.name]));
   const groupRows = (exportData.groupMessages ?? []).map((m) => ({
-    时间: new Date(m.timestamp).toISOString(),
+    时间: formatLocalTime(m.timestamp),
     群名: sanitizeCell(groupNameById.get(m.groupId) ?? m.groupId),
     发送者: sanitizeCell(m.fromName),
     内容: sanitizeCell(m.text),
@@ -245,8 +329,8 @@ export async function buildSessionWorkbook(
   const projRows = exportData.projects.map((p) => ({
     ID: p.id,
     名称: sanitizeCell(p.name),
-    类型: p.type,
-    列表: p.list,
+    类型: PROJECT_TYPE_LABELS[p.type] ?? p.type,
+    列表: PROJECT_LIST_LABELS[p.list] ?? p.list,
     容量: p.maxEnergy,
     累计投入: p.accumulatedInvested,
     总派发: p.totalPayout,
@@ -263,6 +347,7 @@ export async function buildSessionWorkbook(
   };
   const bidDetailRows = (exportData.auctionBids ?? []).map((b) => ({
     场次: b.auctionRound,
+    道具名: buffCardName(b.cardId),
     道具卡ID: b.cardId,
     玩家ID: b.playerId,
     玩家: sanitizeCell(b.playerName),
@@ -272,7 +357,7 @@ export async function buildSessionWorkbook(
     占可用比例:
       b.bidToAvailableRatio != null ? Math.round(b.bidToAvailableRatio * 10000) / 100 : "",
     结果: statusLabel[b.status] ?? b.status,
-    时间: new Date(b.timestamp).toISOString(),
+    时间: formatLocalTime(b.timestamp),
   }));
   addSheet(wb, "出价明细", bidDetailRows.length ? bidDetailRows : [{ 提示: "无出价" }]);
 
@@ -290,7 +375,9 @@ export async function buildSessionWorkbook(
       .sort((a, b) => b.timestamp - a.timestamp)[0];
     return {
       场次: d.auctionRound ?? "",
+      道具名: buffCardName(d.cardId),
       道具卡ID: d.cardId,
+      得主: sanitizeCell(playerNameById.get(d.playerId) ?? d.playerId),
       得主ID: d.playerId,
       成交价: d.cost,
       来源: d.source ? dealSourceLabel[d.source] ?? d.source : "",
@@ -305,6 +392,7 @@ export async function buildSessionWorkbook(
 
   type SummaryRow = {
     场次: number;
+    道具名: string;
     道具卡ID: string;
     玩家ID: string;
     玩家: string;
@@ -322,6 +410,7 @@ export async function buildSessionWorkbook(
     if (!prev) {
       summaryMap.set(key, {
         场次: b.auctionRound,
+        道具名: buffCardName(b.cardId),
         道具卡ID: b.cardId,
         玩家ID: b.playerId,
         玩家: String(sanitizeCell(b.playerName)),
@@ -368,6 +457,7 @@ export async function buildSessionWorkbook(
     const p = exportData.players.find((x) => x.id === deal.playerId);
     summaryMap.set(`deal:${key}`, {
       场次: round,
+      道具名: buffCardName(deal.cardId),
       道具卡ID: deal.cardId,
       玩家ID: deal.playerId,
       玩家: String(sanitizeCell(p?.name ?? deal.playerId)),
@@ -383,6 +473,7 @@ export async function buildSessionWorkbook(
   addSheet(wb, "出价摘要", summaryRows.length ? summaryRows : [{ 提示: "无出价" }]);
 
   const lotteryRows = (exportData.lotteryDeals ?? []).map((d) => ({
+    玩家: sanitizeCell(playerNameById.get(d.playerId) ?? d.playerId),
     玩家ID: d.playerId,
     主持原额: d.enteredAmount ?? "",
     入账额: d.creditedAmount,

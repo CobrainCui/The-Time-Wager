@@ -4,8 +4,17 @@ import type { ChatMessage, ChatThread } from "./types";
 import { GroupTextComposer } from "./GroupTextComposer";
 import type { ComposerDraft } from "./chatComposerDraft";
 
+export type GroupMemberView = {
+  id: string;
+  name: string;
+  isMe: boolean;
+  isAI: boolean;
+  connected: boolean;
+};
+
 type Props = {
   thread: ChatThread;
+  members?: GroupMemberView[];
   displayMessages: ChatMessage[];
   draftsRef: React.MutableRefObject<Record<string, ComposerDraft>>;
   onCollapse: () => void;
@@ -19,6 +28,7 @@ type Props = {
 
 export const GroupChatPanel = memo<Props>(function GroupChatPanel({
   thread,
+  members = [],
   displayMessages,
   draftsRef,
   onCollapse,
@@ -31,6 +41,7 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [membersOpen, setMembersOpen] = useState(true);
   const prevCountRef = useRef(0);
 
   useEffect(() => {
@@ -61,6 +72,17 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
           )}
         </div>
         <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+          {members.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm player-chat-members-toggle"
+              onClick={() => setMembersOpen((v) => !v)}
+              aria-expanded={membersOpen}
+              title="查看或收起群成员"
+            >
+              👥 {members.length}人
+            </button>
+          )}
           {thread.groupKind === "custom" && !readOnly && onLeaveGroup && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveGroup}>
               退群
@@ -71,6 +93,24 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
           </button>
         </div>
       </div>
+      {members.length > 0 && membersOpen && (
+        <div className="player-chat-group-members" aria-label="群成员列表">
+          <span className="player-chat-group-members-label">群成员</span>
+          <div className="player-chat-group-members-list">
+            {members.map((m) => (
+              <span
+                key={m.id}
+                className={`player-chat-group-member-pill${m.isMe ? " is-me" : ""}${!m.connected ? " is-off" : ""}`}
+                title={m.connected ? m.name : `${m.name}（离线）`}
+              >
+                {m.name}
+                {m.isMe && <em className="player-chat-group-member-tag">我</em>}
+                {m.isAI && <em className="player-chat-group-member-tag is-ai">AI</em>}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       <div
         ref={listRef}
         className="player-chat-messages"

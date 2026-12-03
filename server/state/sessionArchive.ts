@@ -15,6 +15,8 @@ export type GameSessionPlayerSummary = {
   name: string;
   wealth: number;
   isAI?: boolean;
+  accountId?: string;
+  accountUsername?: string;
   fatePersona?: string;
   aiModelLabel?: string;
   aiTokensUsed?: number;
@@ -156,6 +158,8 @@ export function archiveCompletedSession(game: GameState): GameSessionRecord {
       name: p.name,
       wealth: p.wealth,
       isAI: isAiPlayer(p),
+      ...(p.accountId ? { accountId: p.accountId } : {}),
+      ...(p.accountUsername ? { accountUsername: p.accountUsername } : {}),
       fatePersona: p.analysisResult?.primaryPersona,
       ...(isAiPlayer(p)
         ? {
@@ -348,4 +352,120 @@ function startOfWeek(ts: number): number {
 export function syncLeaderboardFromArchiveOnBoot(): void {
   if (sessionsById.size === 0) return;
   rebuildCommunityLeaderboardFromArchive();
+}
+
+export type AccountSessionHistoryItem = ReturnType<typeof toListItem> & {
+  aiPlayerCount: number;
+  humanPlayerCount: number;
+  myPlayerId?: string;
+  myNameInGame: string;
+  myWealth: number;
+  myRank: number | null;
+  myFatePersona: string;
+  myGeneCode: string;
+};
+
+function findAccountEntryInSession(s: GameSessionRecord, accountId: string) {
+  const snapPlayers = s.snapshot?.players;
+  if (Array.isArray(snapPlayers) && snapPlayers.length > 0) {
+    const sorted = [...snapPlayers].sort((a, b) => (Number(b.wealth) || 0) - (Number(a.wealth) || 0));
+    const idx = sorted.findIndex((p) => (p as { accountId?: string }).accountId === accountId);
+    if (idx >= 0) {
+      const me = sorted[idx] as (typeof sorted)[number] & {
+        accountId?: string;
+        geneCode?: string;
+      };
+      return {
+        matched: true as const,
+        playerId: me.id,
+        name: me.name,
+        wealth: Number(me.wealth) || 0,
+        rank: typeof me.rank === "number" && me.rank > 0 ? me.rank : idx + 1,
+        fatePersona: me.fatePersona ?? "",
+        geneCode: me.geneCode ?? "",
+      };
+    }
+  }
+  const sumIdx = s.playersSummary.findIndex((p) => p.accountId === accountId);
+  if (sumIdx >= 0) {
+    const me = s.playersSummary[sumIdx];
+    return {
+      matched: true as const,
+      playerId: undefined,
+      name: me.name,
+      wealth: me.wealth,
+      rank: sumIdx + 1,
+      fatePersona: me.fatePersona ?? "",
+      geneCode: "",
+    };
+  }
+  return { matched: false as const };
+}
+
+export function listSessionsForAccount(accountId: string): AccountSessionHistoryItem[] {
+  if (!accountId) return [];
+  const items: AccountSessionHistoryItem[] = [];
+  const active = [...sessionsById.values()]
+    .filter((s) => s.status === "active")
+    .sort((a, b) => b.completedAt - a.completedAt);
+
+  for (const s of active) {
+    const found = findAccountEntryInSession(s, accountId);
+    if (!found.matched) continue;
+    const base = toListItem(s);
+    const aiCount =
+      s.aiPlayerCount ?? s.playersSummary.filter((p) => p.isAI).length;
+    const humanCount =
+      s.humanPlayerCount ?? Math.max(0, s.playerCount - aiCount);
+    items.push({
+      ...base,
+      aiPlayerCount: aiCount,
+      humanPlayerCount: humanCount,
+      myPlayerId: found.playerId,
+      myNameInGame: found.name,
+      myWealth: found.wealth,
+      myRank: found.rank,
+      myFatePersona: found.fatePersona,
+      myGeneCode: found.geneCode,
+    });
+  }
+  return items;
+}
+
+export function sessionIncludesAccount(
+  sessionId: string,
+  accountId: string
+): { included: boolean; myPlayerId?: string; myNameInGame?: string } {
+  const s = sessionsById.get(sessionId);
+  if (!s || s.status !== "active" || !accountId) return { included: false };
+  const found = findAccountEntryInSession(s, accountId);
+  if (!found.matched) return { included: false };
+  return {
+    included: true,
+    myPlayerId: found.playerId,
+    myNameInGame: found.name,
+  };
+}
+
+export function countSessionsByAccount(): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const s of sessionsById.values()) {
+    if (s.status !== "active") continue;
+    const seenInSession = new Set<string>();
+    const snapPlayers = s.snapshot?.players;
+    if (Array.isArray(snapPlayers) && snapPlayers.length > 0) {
+      for (const p of snapPlayers) {
+        const aid = (p as { accountId?: string }).accountId;
+        if (aid) seenInSession.add(aid);
+      }
+    } else {
+      for (const p of s.playersSummary) {
+        if (p.accountId) seenInSession.add(p.accountId);
+      }
+    }
+    for (const aid of seenInSession) {
+      counts.set(aid, (counts.get(aid) ?? 0) + 1);
+    }
+  }
+  return counts;
 }

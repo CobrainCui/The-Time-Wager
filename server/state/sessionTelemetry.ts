@@ -50,6 +50,10 @@ export interface SessionEvent {
   type: SessionEventType;
   timestamp: number;
   playerId?: string;
+  era?: number;
+  roundInEra?: number;
+  globalRound?: number;
+  phase?: string;
   payload: Record<string, unknown>;
 }
 
@@ -95,6 +99,10 @@ export function appendSessionEvent(
     type,
     timestamp: Date.now(),
     playerId,
+    era: game.currentEra,
+    roundInEra: game.roundInEra,
+    globalRound: game.globalRound,
+    phase: game.phase,
     payload,
   });
 }

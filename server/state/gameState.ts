@@ -308,6 +308,10 @@ export interface SlackHitNotice {
 export interface Player {
   id: string;
   name: string;
+  /** 已登录玩家账号 ID（游客为空） */
+  accountId?: string;
+  /** 已登录玩家用户名（游客为空） */
+  accountUsername?: string;
   socketId?: string; 
   /** 重连票据，仅下发给本人；为空表示主持已允许下一次同名加入重新认领 */
   reconnectToken?: string;
@@ -626,9 +630,11 @@ export interface GameState {
   roomOwnerId?: string;
   /** 房主选择的 AI 座位数（0–5）；未设置时按「补满 6 席」处理（兼容旧房间与管理端流程） */
   aiSeats?: number;
+  /** 房主选择的目标总人数（4 / 5 / 6 人局） */
+  targetSeats?: number;
   /** 房主选择的 AI 难度；新建 AI 座位时使用 */
   aiDifficulty?: AiDifficulty;
-  /** 房主手动取消了「30 秒自动开局」（想等朋友时用）；再次开启或换房时清除 */
+  /** 等待房不再自动开局；保留字段兼容旧局 */
   autoStartCancelled?: boolean;
 
   // === 安全约束（人本 AI 原则） ===
@@ -704,6 +710,7 @@ export interface ProductAiDecision {
     | "unlock_reinvest";
   model?: string;
   reasoning: string;
+  rawThinking?: string;
   summary?: string;
   totalTokens?: number;
   latencyMs?: number;
@@ -770,6 +777,9 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
 
     autoHostEnabled: AUTO_HOST_ENABLED,
     autoStartAt: undefined,
+    autoStartCancelled: true,
+    aiSeats: 0,
+    targetSeats: 6,
     autoHostNextActionAt: undefined,
 
     sessionTelemetry: emptySessionTelemetry(),
@@ -779,12 +789,14 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
 function freshPlayerFromIdentity(
   meta: Pick<
     Player,
-    "id" | "name" | "socketId" | "reconnectToken" | "connected" | "isAI" | "aiPersona" | "aiDifficulty" | "aiSlot" | "aiModelOverride" | "aiModelLabel"
+    "id" | "name" | "accountId" | "accountUsername" | "socketId" | "reconnectToken" | "connected" | "isAI" | "aiPersona" | "aiDifficulty" | "aiSlot" | "aiModelOverride" | "aiModelLabel"
   >
 ): Player {
   return {
     id: meta.id,
     name: meta.name,
+    accountId: meta.accountId,
+    accountUsername: meta.accountUsername,
     socketId: meta.socketId,
     reconnectToken: meta.reconnectToken,
     connected: meta.connected,
@@ -821,6 +833,8 @@ export function resetGameSession(game: GameState): void {
   const preserved = game.players.map((p) => ({
     id: p.id,
     name: p.name,
+    accountId: p.accountId,
+    accountUsername: p.accountUsername,
     socketId: p.socketId,
     reconnectToken: p.reconnectToken,
     connected: p.connected,
@@ -899,7 +913,7 @@ export function resetGameSession(game: GameState): void {
   game.energyTableSize = undefined;
   game.roomCreatedAt = Date.now();
   game.autoStartAt = undefined;
-  game.autoStartCancelled = undefined;
+  game.autoStartCancelled = true;
   game.autoHostNextActionAt = undefined;
   game.safetyCrisisUntil = undefined;
   game.lastAiSafetyReplyAt = undefined;

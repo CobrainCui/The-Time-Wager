@@ -6,6 +6,7 @@ import {
   safeExportBasename,
   sanitizeCell,
 } from "../export/sessionExport.js";
+import { buffCardName, formatLocalTime, styleWorksheet } from "../export/excelStyle.js";
 import type { ActiveProject, GameState, Player } from "../state/gameState.js";
 import { emptySessionTelemetry } from "../state/sessionTelemetry.js";
 import { computeWealthRanks } from "../util/playerRank.js";
@@ -272,15 +273,104 @@ function addSheet(wb: ExcelJS.Workbook, name: string, rows: Record<string, unkno
   for (const row of rows) {
     ws.addRow(row);
   }
+  styleWorksheet(ws);
+}
+
+const LAB_METRIC_ZH_LABELS: Record<string, string> = {
+  playerCount: "玩家人数",
+  finalized: "是否完整终局",
+  totalWealth: "社区总财富",
+  minWealth: "最低个人财富",
+  maxWealth: "最高个人财富",
+  negativeWealthPlayers: "负资产人数",
+  wealthRange: "贫富极差",
+  wealthCv: "财富变异系数(CV)",
+  gini: "基尼系数(原始)",
+  giniNonNegative: "基尼系数(非负口径)",
+  transferCount: "有效转账笔数",
+  transferVolume: "转账总金额",
+  transferReciprocity: "关系互惠率",
+  publicMessageCount: "公开发言条数",
+  privateMessageCount: "私聊条数",
+  attackCount: "主动干扰次数",
+  auctionBidCount: "拍卖出价总次数",
+  auctionSpend: "拍卖总花费",
+  predictionCount: "排名预测条数",
+  meanPredictionTau: "平均预测排序准度(Kendall τ)",
+  meanPredictionMae: "平均预测名次误差(MAE)",
+  totalTokensUsed: "全桌总Token消耗",
+  modelMix: "模型配置分布",
+};
+
+const LAB_DECISION_KIND_LABELS: Record<string, string> = {
+  prediction: "排名预测",
+  chat: "投资前沟通",
+  investment: "拍板投资",
+  slack_reaction: "摸鱼反制",
+  auction: "拍卖出价",
+  transaction: "转账表态",
+  community_name: "社区命名",
+};
+
+function formatLabActionText(
+  kind: string,
+  action: unknown,
+  projectNameById: Map<string, string>,
+  playerNameById: Map<string, string>
+): string {
+  const act = (action && typeof action === "object" ? action : {}) as Record<string, unknown>;
+  if (kind === "prediction" && Array.isArray(act.ranking)) {
+    return `预测：${(act.ranking as string[]).map((id) => playerNameById.get(id) ?? id).join(" > ")}`;
+  }
+  if (kind === "auction") {
+    const cname = typeof act.cardId === "string" ? buffCardName(act.cardId) : "拍品";
+    if (act.action === "bid") return `竞拍【${cname}】出价 ${act.amount ?? "?"}`;
+    if (act.action === "force_buy") return `强买【${cname}】`;
+    return `放弃【${cname}】`;
+  }
+  if (kind === "transaction") {
+    return `${act.decision === "accept" ? "收款" : "退回"} ${String(act.fromName ?? "")} ${String(act.amount ?? 0)}`;
+  }
+  if (kind === "community_name") {
+    return `社区命名「${String(act.name ?? "")}」`;
+  }
+  const parts: string[] = [];
+  if (act.investment && typeof act.investment === "object") {
+    const inv = Object.entries(act.investment as Record<string, number>)
+      .filter(([, v]) => Number(v) > 0)
+      .map(([pid, v]) => `${projectNameById.get(pid) ?? `#${pid}`}:${v}`);
+    if (inv.length > 0) parts.push(`投 ${inv.join("、")}`);
+  }
+  if (Number(act.coffee) > 0) parts.push(`咖啡×${act.coffee}`);
+  if (Array.isArray(act.useCards) && act.useCards.length > 0) {
+    parts.push(
+      `道具：${(act.useCards as Array<{ cardId?: string }>).map((c) => buffCardName(c.cardId)).join("、")}`
+    );
+  }
+  if (act.transfer && typeof act.transfer === "object" && Number((act.transfer as { amount?: number }).amount) > 0) {
+    const tf = act.transfer as { toPlayerId?: string; amount?: number };
+    parts.push(`转账→${playerNameById.get(tf.toPlayerId ?? "") ?? tf.toPlayerId ?? ""} ${tf.amount}`);
+  }
+  if (Array.isArray(act.messages) && act.messages.length > 0) {
+    parts.push(`发言×${act.messages.length}`);
+  }
+  return parts.join(" · ") || JSON.stringify(action);
 }
 
 /** 1 档：单局 16 表精细复盘 Excel */
 export async function buildLabSessionWorkbook(exportData: LabSessionExport): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
+  const projectNameById = new Map((exportData.projects ?? []).map((p) => [String(p.id), p.name]));
 
   const metaRows = Object.entries(exportData.meta).map(([k, v]) => ({
     字段: k,
-    值: sanitizeCell(typeof v === "object" && v !== null ? JSON.stringify(v) : v),
+    值: sanitizeCell(
+      (k === "sessionStartedAt" || k === "exportedAt") && typeof v === "number"
+        ? formatLocalTime(v)
+        : typeof v === "object" && v !== null
+          ? JSON.stringify(v)
+          : v
+    ),
   }));
   addSheet(wb, "概览", metaRows);
 
@@ -309,6 +399,7 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
   addSheet(wb, "玩家", playerSheet.length ? playerSheet : [{ 提示: "无玩家" }]);
 
   const gameMetricRows = Object.entries(exportData.metrics.game).map(([k, v]) => ({
+    中文指标: LAB_METRIC_ZH_LABELS[k] ?? k,
     指标: k,
     值: sanitizeCell(typeof v === "object" && v !== null ? JSON.stringify(v) : v),
   }));
@@ -450,15 +541,16 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
   addSheet(wb, "预测", predictionRows.length ? predictionRows : [{ 提示: "无预测" }]);
 
   const decisionRows = (exportData.agentDecisions ?? []).map((d) => ({
-    时间: new Date(d.timestamp).toISOString(),
+    时间: formatLocalTime(d.timestamp),
     阶段: d.phase,
     时代: d.era,
     时代内轮: d.roundInEra,
     全局轮: d.globalRound,
     玩家ID: d.playerId,
     玩家: sanitizeCell(d.playerName),
-    类型: d.kind,
+    类型: LAB_DECISION_KIND_LABELS[d.kind] ?? d.kind,
     模型: sanitizeCell(d.model ?? ""),
+    动作摘要: sanitizeCell(formatLabActionText(d.kind, d.action, projectNameById, playerNameById)),
     推理: sanitizeCell(d.reasoning),
     原始思考过程: sanitizeCell(d.rawThinking ?? ""),
     动作: sanitizeCell(JSON.stringify(d.action)),
@@ -490,6 +582,7 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
   };
   const bidDetailRows = (exportData.auctionBids ?? []).map((b) => ({
     场次: b.auctionRound,
+    道具名: buffCardName(b.cardId),
     道具卡ID: b.cardId,
     玩家ID: b.playerId,
     玩家: sanitizeCell(b.playerName),
@@ -499,7 +592,7 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
     占可用比例:
       b.bidToAvailableRatio != null ? Math.round(b.bidToAvailableRatio * 10000) / 100 : "",
     结果: statusLabel[b.status] ?? b.status,
-    时间: new Date(b.timestamp).toISOString(),
+    时间: formatLocalTime(b.timestamp),
   }));
   addSheet(wb, "出价明细", bidDetailRows.length ? bidDetailRows : [{ 提示: "无出价" }]);
 
@@ -509,7 +602,9 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
   };
   const dealRows = (exportData.auctionCompletedDeals ?? []).map((d) => ({
     场次: d.auctionRound ?? "",
+    道具名: buffCardName(d.cardId),
     道具卡ID: d.cardId,
+    得主: sanitizeCell(playerNameById.get(d.playerId) ?? d.playerId),
     得主ID: d.playerId,
     成交价: d.cost,
     来源: d.source ? dealSourceLabel[d.source] ?? d.source : "",
@@ -572,6 +667,25 @@ export async function buildLabSessionWorkbook(exportData: LabSessionExport): Pro
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+export interface LabModelSummaryRow {
+  model: string;
+  games: number;
+  wins: number;
+  winRate: number;
+  avgRank: number | null;
+  avgWealth: number | null;
+  avgLongShare: number | null;
+  avgShortShare: number | null;
+  avgRiskShare: number | null;
+  avgTransfersSent: number | null;
+  avgMessages: number | null;
+  avgAttacks: number | null;
+  avgAuctionSpend: number | null;
+  avgPredictionTau: number | null;
+  avgPredictionMae: number | null;
+  avgTokensUsed: number | null;
+}
+
 export interface LabComparisonAnalysis {
   generatedAt: string;
   runs: Array<{
@@ -586,6 +700,7 @@ export interface LabComparisonAnalysis {
   }>;
   datasetRows: Array<Record<string, unknown>>;
   conditionSummaryRows: Array<Record<string, unknown>>;
+  modelSummaryRows: LabModelSummaryRow[];
   predictionByEraRows: Array<Record<string, unknown>>;
   sessionQcRows: Array<Record<string, unknown>>;
   socialScoreRows: Array<Record<string, unknown>>;
@@ -833,6 +948,45 @@ export function buildLabComparisonAnalysis(
     notes: r.manifest.notes,
   }));
 
+  const byModel = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of datasetRows) {
+    const modelName = String(row.model || row.provider || "unknown");
+    if (!byModel.has(modelName)) byModel.set(modelName, []);
+    byModel.get(modelName)!.push(row);
+  }
+
+  const modelSummaryRows: LabModelSummaryRow[] = [...byModel.entries()]
+    .map(([model, rows]) => {
+      const wins = rows.filter((r) => Number(r.finalRank) === 1).length;
+      const games = rows.length;
+      const r4 = (v: number | null) => (v == null ? null : Math.round(v * 10000) / 10000);
+      return {
+        model,
+        games,
+        wins,
+        winRate: games > 0 ? Math.round((wins / games) * 10000) / 10000 : 0,
+        avgRank: r4(meanNums(rows.map((r) => r.finalRank))),
+        avgWealth: r4(meanNums(rows.map((r) => r.finalWealth))),
+        avgLongShare: r4(meanNums(rows.map((r) => r.longShare))),
+        avgShortShare: r4(meanNums(rows.map((r) => r.shortShare))),
+        avgRiskShare: r4(meanNums(rows.map((r) => r.riskShare))),
+        avgTransfersSent: r4(meanNums(rows.map((r) => r.transfersSent))),
+        avgMessages: r4(
+          meanNums(
+            rows.map(
+              (r) => Number(r.publicMessages ?? 0) + Number(r.privateMessages ?? 0)
+            )
+          )
+        ),
+        avgAttacks: r4(meanNums(rows.map((r) => r.attacksInitiated))),
+        avgAuctionSpend: r4(meanNums(rows.map((r) => r.auctionSpend))),
+        avgPredictionTau: r4(meanNums(rows.map((r) => r.predictionTau))),
+        avgPredictionMae: r4(meanNums(rows.map((r) => r.predictionMae))),
+        avgTokensUsed: r4(meanNums(rows.map((r) => r.tokensUsed))),
+      };
+    })
+    .sort((a, b) => (b.avgWealth ?? 0) - (a.avgWealth ?? 0));
+
   return {
     generatedAt: new Date().toISOString(),
     runs: filteredRuns.map((r) => ({
@@ -847,11 +1001,118 @@ export function buildLabComparisonAnalysis(
     })),
     datasetRows,
     conditionSummaryRows,
+    modelSummaryRows,
     predictionByEraRows,
     sessionQcRows,
     socialScoreRows,
     manifestRows,
   };
+}
+
+const COMP_FIELD_ZH: Record<string, string> = {
+  runId: "批次ID",
+  sessionId: "场次ID",
+  condition: "实验条件",
+  name: "批次名称",
+  status: "状态",
+  valid: "体检通过",
+  reasons: "失败/作废原因",
+  warnings: "提示警告",
+  seedBase: "基准种子",
+  seed: "本局种子",
+  sessionOrdinal: "局序",
+  playerCount: "人数",
+  phase: "阶段",
+  currentEra: "时代",
+  globalRound: "全局轮",
+  predictions: "预测条数",
+  publicMessages: "公聊条数",
+  privateMessages: "私聊条数",
+  agentDecisions: "决策步数",
+  totalTokensUsed: "总Token消耗",
+  maxAgentTokensUsed: "单AI最高消耗",
+  mock: "假跑自检",
+  failureReason: "失败原因",
+  sessions: "有效局数",
+  players: "总人次",
+  models: "参与模型",
+  meanGini: "平均基尼(原始)",
+  meanGiniNonNegative: "平均基尼(非负口径)",
+  meanNegativeWealthPlayers: "平均负资产人数",
+  meanTotalWealth: "平均社区总财富",
+  meanTransferCount: "平均转账笔数",
+  meanTransferVolume: "平均转账金额",
+  meanPublicMessages: "平均公聊条数",
+  meanPrivateMessages: "平均私聊条数",
+  meanAttackCount: "平均干扰次数",
+  meanAuctionSpend: "平均拍卖花费",
+  meanPredictionTau: "平均预测准度(τ)",
+  meanPredictionMae: "平均名次误差(MAE)",
+  withinLongShareRange: "局内长线偏好极差",
+  withinTransferSentRange: "局内转账次数极差",
+  withinPublicMessageRange: "局内公聊条数极差",
+  withinAuctionSpendRange: "局内拍卖花费极差",
+  withinPredictionTauRange: "局内预测准度极差",
+  betweenPlayerPredictionTauSd: "跨局预测准度标准差",
+  playerId: "玩家ID",
+  player: "玩家昵称",
+  agentIndex: "座位序号",
+  provider: "供应商",
+  model: "模型",
+  finalWealth: "最终财富",
+  finalRank: "最终名次",
+  socialRank: "社交档",
+  socialRankReason: "社交评定依据",
+  tokensUsed: "消耗Token",
+  longShare: "长线占比",
+  shortShare: "短线占比",
+  riskShare: "风险占比",
+  transfersSent: "转出次数",
+  transfersReceived: "转入次数",
+  transferAmountSent: "转出金额",
+  transferAmountReceived: "转入金额",
+  transferReturnRate: "转账回报率",
+  mutualTransferPartners: "互惠对手数",
+  privatePartners: "私聊对象数",
+  auctionBids: "拍卖出价次数",
+  auctionWins: "拍卖得标次数",
+  auctionSpend: "拍卖花费",
+  avgBidToAvailableRatio: "平均出价占可用比",
+  buffsUsed: "使用道具次数",
+  attacksInitiated: "主动干扰次数",
+  attacksReceived: "被干扰次数",
+  predictionCount: "预测次数",
+  predictionTau: "预测准度(τ)",
+  predictionMae: "预测误差(MAE)",
+  outDegree: "主动联系对象数(出度)",
+  inDegree: "被联系对象数(入度)",
+  era: "时代",
+  meanTau: "平均准度(τ)",
+  meanMae: "平均误差(MAE)",
+  reason: "评定依据",
+  messagesCount: "发言总数",
+  requestedGames: "计划局数",
+  completedGames: "完成局数",
+  chatEnabled: "开启沟通",
+  memoryEnabled: "开启记忆",
+  predictionEnabled: "开启预测",
+  tokenBudgetPerAgent: "单AI预算上限",
+  promptVersion: "提示词版本",
+  promptHash: "提示词哈希",
+  gitCommit: "代码版本",
+  createdAt: "创建时间",
+  notes: "实验备注",
+};
+
+function toChineseRows(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      const label = COMP_FIELD_ZH[k] ?? k;
+      out[label] = sanitizeCell(typeof v === "object" && v !== null ? JSON.stringify(v) : v);
+    }
+    return out;
+  });
 }
 
 /** 2 档：单批实验多表汇总 Excel */
@@ -863,6 +1124,7 @@ export async function buildLabRunWorkbook(
   const wb = new ExcelJS.Workbook();
 
   const manifestKv = Object.entries(run.manifest).map(([k, v]) => ({
+    中文项: COMP_FIELD_ZH[k] ?? k,
     字段: k,
     值: sanitizeCell(typeof v === "object" && v !== null ? JSON.stringify(v) : v),
   }));
@@ -871,7 +1133,7 @@ export async function buildLabRunWorkbook(
   const summaryRows = sessions.map((s) => ({
     场次ID: s.sessionId,
     场次序号: s.sessionOrdinal,
-    状态: s.status,
+    状态: s.status === "completed" ? "已完成" : s.status === "stopped" ? "已停止" : "失败/作废",
     失败原因: sanitizeCell(s.failureReason ?? ""),
     发牌种子: s.seed,
     社区名称: sanitizeCell(s.communityName),
@@ -889,28 +1151,28 @@ export async function buildLabRunWorkbook(
     wb,
     "自动体检QC",
     analysis.sessionQcRows.length
-      ? analysis.sessionQcRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.sessionQcRows)
       : [{ 提示: "无QC记录" }]
   );
   addSheet(
     wb,
     "玩家表现明细",
     analysis.datasetRows.length
-      ? analysis.datasetRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.datasetRows)
       : [{ 提示: "无有效对局玩家数据" }]
   );
   addSheet(
     wb,
     "按时代预测准度",
     analysis.predictionByEraRows.length
-      ? analysis.predictionByEraRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.predictionByEraRows)
       : [{ 提示: "无预测数据" }]
   );
   addSheet(
     wb,
     "社交表现评级",
     analysis.socialScoreRows.length
-      ? analysis.socialScoreRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.socialScoreRows)
       : [{ 提示: "无社交评级数据" }]
   );
 
@@ -926,39 +1188,35 @@ export async function buildLabComparisonWorkbook(
     wb,
     "条件对比汇总",
     analysis.conditionSummaryRows.length
-      ? analysis.conditionSummaryRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.conditionSummaryRows)
       : [{ 提示: "暂无可汇总的有效实验数据" }]
   );
   addSheet(
     wb,
     "玩家局级总表",
-    analysis.datasetRows.length ? analysis.datasetRows.map(sanitizeRecord) : [{ 提示: "无数据" }]
+    analysis.datasetRows.length ? toChineseRows(analysis.datasetRows) : [{ 提示: "无数据" }]
   );
   addSheet(
     wb,
     "时代预测曲线",
     analysis.predictionByEraRows.length
-      ? analysis.predictionByEraRows.map(sanitizeRecord)
+      ? toChineseRows(analysis.predictionByEraRows)
       : [{ 提示: "无预测数据" }]
   );
   addSheet(
     wb,
     "场次总览与质检",
-    analysis.sessionQcRows.length
-      ? analysis.sessionQcRows.map(sanitizeRecord)
-      : [{ 提示: "无场次" }]
+    analysis.sessionQcRows.length ? toChineseRows(analysis.sessionQcRows) : [{ 提示: "无场次" }]
   );
   addSheet(
     wb,
     "社交评级汇总",
-    analysis.socialScoreRows.length
-      ? analysis.socialScoreRows.map(sanitizeRecord)
-      : [{ 提示: "无评级" }]
+    analysis.socialScoreRows.length ? toChineseRows(analysis.socialScoreRows) : [{ 提示: "无评级" }]
   );
   addSheet(
     wb,
     "实验批次清单",
-    analysis.manifestRows.length ? analysis.manifestRows.map(sanitizeRecord) : [{ 提示: "无批次" }]
+    analysis.manifestRows.length ? toChineseRows(analysis.manifestRows) : [{ 提示: "无批次" }]
   );
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

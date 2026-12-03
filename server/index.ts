@@ -19,7 +19,7 @@ import {
   safeExportBasename,
   contentDispositionAttachment,
 } from "./export/sessionExport.js";
-import { buildProductSessionReplay } from "./export/sessionReplay.js";
+import { buildProductSessionReplay, filterReplayForPerspective } from "./export/sessionReplay.js";
 import { buildLabSessionExport, buildLabSessionWorkbook } from "./lab/labExport.js";
 import { initLabStore } from "./lab/labStore.js";
 import { registerLabAdminRoutes } from "./lab/labRoutes.js";
@@ -46,14 +46,27 @@ import {
   initCommunityLeaderboardPersistence,
 } from "./state/communityLeaderboard.js";
 import {
+  countSessionsByAccount,
   getSessionById,
   getSessionSnapshot,
   getSessionStats,
   initSessionArchivePersistence,
   listSessions,
+  listSessionsForAccount,
+  sessionIncludesAccount,
   syncLeaderboardFromArchiveOnBoot,
   voidSession,
 } from "./state/sessionArchive.js";
+import {
+  adminResetPlayerPassword,
+  changePlayerPassword,
+  initPlayerAuthPersistence,
+  listPlayerAccountsForAdmin,
+  loginPlayerAccount,
+  registerPlayerAccount,
+  updatePlayerNickname,
+  verifyPlayerToken,
+} from "./state/playerAuthStore.js";
 import {
   addFeedback,
   deleteFeedback,
@@ -90,6 +103,7 @@ initCommunityLeaderboardPersistence(
   path.join(__dirname, "../data/community_leaderboard.json")
 );
 initSessionArchivePersistence(path.join(__dirname, "../data/session_archive.json"));
+initPlayerAuthPersistence(path.join(__dirname, "../data/player_accounts.json"));
 initFeedbackPersistence(path.join(__dirname, "../data/feedback.json"));
 initIssueFeedbackPersistence(path.join(__dirname, "../data/issue_feedback.json"));
 initLabStore({
@@ -162,6 +176,30 @@ const feedbackPostLimit = ipLimit(5, 10 * 60_000, "feedback-post");
 const feedbackEditLimit = ipLimit(15, 10 * 60_000, "feedback-edit");
 const feedbackVoteLimit = ipLimit(60, 60_000, "feedback-vote");
 const issuePostLimit = ipLimit(6, 10 * 60_000, "issue-post");
+const playerAuthLimit = ipLimit(20, 10 * 60_000, "player-auth");
+const playerApiLimit = ipLimit(60, 60_000, "player-api");
+
+function extractBearerToken(req: express.Request): string | undefined {
+  const auth = req.headers.authorization;
+  if (typeof auth === "string" && auth.startsWith("Bearer ")) {
+    return auth.slice("Bearer ".length).trim();
+  }
+  return undefined;
+}
+
+function requirePlayerAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  const account = verifyPlayerToken(extractBearerToken(req));
+  if (!account) {
+    res.status(401).json({ error: "请先登录玩家账号" });
+    return;
+  }
+  (req as express.Request & { playerAccount?: typeof account }).playerAccount = account;
+  next();
+}
 
 // --- File Upload Setup ---
 const uploadDir = path.join(__dirname, "../data/uploads");
@@ -660,6 +698,124 @@ app.post("/api/rule-agent/chat", express.json({ limit: "64kb" }), ruleAgentLimit
     console.error("[ruleAgent] 对话失败：", err);
     res.status(500).json({ error: "讲解员暂时无法回答，请稍后再试" });
   }
+});
+
+// --- 玩家账密与个人历史场次 ---
+app.post("/api/player/register", express.json({ limit: "8kb" }), playerAuthLimit, (req, res) => {
+  const result = registerPlayerAccount({
+    username: req.body?.username,
+    password: req.body?.password,
+    nickname: req.body?.nickname,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  res.json({ account: result.account, token: result.token });
+});
+
+app.post("/api/player/login", express.json({ limit: "8kb" }), playerAuthLimit, (req, res) => {
+  const result = loginPlayerAccount({
+    username: req.body?.username,
+    password: req.body?.password,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  res.json({ account: result.account, token: result.token });
+});
+
+app.get("/api/player/me", playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: ReturnType<typeof verifyPlayerToken> }).playerAccount;
+  res.json({ account });
+});
+
+app.patch("/api/player/profile", express.json({ limit: "4kb" }), playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const result = updatePlayerNickname(account.id, req.body?.nickname);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  res.json({ account: result.account });
+});
+
+app.post("/api/player/change-password", express.json({ limit: "8kb" }), playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const result = changePlayerPassword(account.id, req.body?.currentPassword, req.body?.newPassword);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  res.json({ account: result.account, token: result.token });
+});
+
+app.get("/api/player/sessions", playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const items = listSessionsForAccount(account.id);
+  res.json({ items });
+});
+
+app.get("/api/player/sessions/:sessionId/replay", playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const sessionId = String(req.params.sessionId ?? "").trim();
+  if (!sessionId) {
+    res.status(400).json({ error: "缺少场次编号" });
+    return;
+  }
+  const membership = sessionIncludesAccount(sessionId, account.id);
+  if (!membership.included) {
+    res.status(403).json({ error: "仅可查看自己参与的对局复盘" });
+    return;
+  }
+  const detail = getSessionById(sessionId);
+  const snapshot = getSessionSnapshot(sessionId);
+  if (!detail || !snapshot) {
+    res.status(404).json({ error: "该场次暂无完整复盘记录" });
+    return;
+  }
+  const fullReplay = buildProductSessionReplay(snapshot, {
+    sessionId: detail.sessionId,
+    communityName: detail.communityName,
+    communityWealth: detail.communityWealth,
+    completedAt: detail.completedAt,
+    eraTheme: detail.eraTheme,
+  });
+  const replay = filterReplayForPerspective(fullReplay, {
+    role: "player",
+    viewerPlayerId: membership.myPlayerId ?? "",
+    revealMode: "werewolf",
+  });
+  res.json({
+    replay,
+    myPlayerId: membership.myPlayerId ?? null,
+    myNameInGame: membership.myNameInGame ?? account.nickname,
+  });
+});
+
+app.get("/api/admin/player-accounts", requireAdminToken, (req, res) => {
+  const q = typeof req.query.q === "string" ? req.query.q : "";
+  const counts = countSessionsByAccount();
+  const items = listPlayerAccountsForAdmin(q).map((acc) => ({
+    ...acc,
+    gamesPlayed: counts.get(acc.id) ?? 0,
+  }));
+  res.json({ items });
+});
+
+app.post("/api/admin/player-accounts/:accountId/reset-password", express.json({ limit: "4kb" }), requireAdminToken, (req, res) => {
+  const accountId = String(req.params.accountId ?? "").trim();
+  if (!accountId) {
+    res.status(400).json({ error: "缺少账号 ID" });
+    return;
+  }
+  const result = adminResetPlayerPassword(accountId, req.body?.newPassword);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  res.json({ ok: true, account: result.account });
 });
 
 app.get("/api/admin/sessions/stats", requireAdminToken, (_req, res) => {

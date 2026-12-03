@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { createInitialGame, type GameState, type Player } from "../state/gameState.js";
 import {
   addAiPlayer,
@@ -21,6 +22,7 @@ import {
   wakeAiOpeningWindowIfHumansReady,
 } from "./aiOrchestrator.js";
 import { buildOpeningChatPrompt } from "./aiPrompt.js";
+import { askAiJson } from "./llmClient.js";
 import { ProductAiMemory } from "./aiMemory.js";
 import { verifyAiAgents } from "./aiPreflight.js";
 import { profileFor, profileForPlayer } from "./aiPersona.js";
@@ -965,4 +967,94 @@ test("askProductAiWithFallback stops before fast retry when external signal is a
   );
   assert.equal(calls, 1);
   assert.equal(res.ok, false);
+});
+
+test("DeepSeek official channel rejects SiliconFlow slash model IDs in addAiPlayer and setAiPlayerModel", () => {
+  const saved = {
+    AI_API_KEY: process.env.AI_API_KEY,
+    AI_BASE_URL: process.env.AI_BASE_URL,
+    AI_PROVIDER: process.env.AI_PROVIDER,
+    AI_MODEL: process.env.AI_MODEL,
+    SILICONFLOW_API_KEY: process.env.SILICONFLOW_API_KEY,
+  };
+  delete process.env.SILICONFLOW_API_KEY;
+  process.env.AI_API_KEY = "sk-ds-guard-test";
+  process.env.AI_BASE_URL = "https://api.deepseek.com";
+  process.env.AI_PROVIDER = "deepseek";
+  process.env.AI_MODEL = "deepseek-v4-pro";
+  try {
+    const game = createInitialGame("ds-guard", []);
+    const badAdd = addAiPlayer(game, { model: "Qwen/Qwen3.8-27B" });
+    assert.equal(badAdd.ok, false);
+    if (!badAdd.ok) assert.match(badAdd.error, /DeepSeek 官方通道/);
+
+    const okAdd = addAiPlayer(game, { model: "deepseek-flash" });
+    assert.equal(okAdd.ok, true);
+    if (!okAdd.ok) return;
+
+    const badSet = setAiPlayerModel(game, okAdd.player.id, "deepseek-ai/DeepSeek-V4.1-Flash");
+    assert.equal(badSet.ok, false);
+    if (!badSet.ok) assert.match(badSet.error, /DeepSeek 官方通道/);
+
+    const okSet = setAiPlayerModel(game, okAdd.player.id, "deepseek-v4-pro");
+    assert.equal(okSet.ok, true);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("buildFallbackInvestmentPlan supports includeSocial:false and diversifies 5 freeform AIs", () => {
+  const { game, ai } = makeGame();
+  removeAiPlayer(game, ai.id);
+  game.phase = "ROOM_WAITING";
+  const ais: Player[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const res = addAiPlayer(game, { name: `AI-${i}` });
+    if (res.ok) ais.push(res.player);
+  }
+  game.phase = "INVESTMENT";
+  game.globalRound = 2; // 原本偶数轮会触发模板聊天
+  for (const p of ais) p.energy = 15;
+  assert.equal(ais.length, 5);
+  const plans = ais.map((p) =>
+    buildFallbackInvestmentPlan(game, p, profileForPlayer(p), { includeSocial: false })
+  );
+  for (const plan of plans) {
+    assert.deepEqual(plan.messages, []);
+    assert.equal(plan.transfer, null);
+  }
+  const uniqueAllocations = new Set(plans.map((p) => JSON.stringify(p.investment)));
+  assert.ok(uniqueAllocations.size >= 2, `期望 5 名自由发挥 AI 兜底方案有差异，实际仅 ${uniqueAllocations.size} 种`);
+});
+
+test("askAiJson fails fast without 3 retries on invalid-model 400 error", async () => {
+  let hits = 0;
+  const server = http.createServer((_req, res) => {
+    hits += 1;
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        error: {
+          message: "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed Qwen/Qwen3.8-27B.",
+        },
+      })
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseURL = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}/v1`;
+  try {
+    const res = await askAiJson("sys", "usr", {
+      config: { apiKey: "sk-test", baseURL, model: "Qwen/Qwen3.8-27B", provider: "deepseek", source: "shared" },
+      maxRetries: 2,
+      disableThinking: false,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(hits, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

@@ -12,6 +12,7 @@ import {
   stopLabRunApi,
 } from "./labApi";
 import { LabSessionDrawer } from "./LabSessionDrawer";
+import { LabComparisonView } from "./LabComparisonView";
 import type {
   LabConfigSummary,
   LabInteractionMode,
@@ -200,6 +201,7 @@ export const AdminLab: React.FC<Props> = ({ onBack, onSpectateLabRoom, onOpenSes
   const [selectedRunIds, setSelectedRunIds] = useState<string[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
   const [drawerSession, setDrawerSession] = useState<LabSessionListItem | null>(null);
+  const [comparisonOpen, setComparisonOpen] = useState(false);
 
   const defaultPromptForMode = useCallback(
     (mode: LabInteractionMode, cfg?: LabConfigSummary | null) =>
@@ -545,6 +547,16 @@ export const AdminLab: React.FC<Props> = ({ onBack, onSpectateLabRoom, onOpenSes
   const defaultLabWan = config
     ? Math.round(config.defaultLabTokenBudgetPerAgent / 10_000)
     : 500;
+
+  if (comparisonOpen) {
+    return (
+      <LabComparisonView
+        runIds={selectedRunIds}
+        includeMock={filterMode === "all"}
+        onBack={() => setComparisonOpen(false)}
+      />
+    );
+  }
 
   return (
     <div style={{ minHeight: "100vh", background: "#070b14", padding: "1.75rem 1.5rem", color: "#e2e8f0" }}>
@@ -1577,6 +1589,20 @@ export const AdminLab: React.FC<Props> = ({ onBack, onSpectateLabRoom, onOpenSes
           </div>
 
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{
+                background: "rgba(56,189,248,0.18)",
+                border: "1px solid rgba(56,189,248,0.45)",
+                color: "#7dd3fc",
+              }}
+              onClick={() => setComparisonOpen(true)}
+            >
+              {selectedRunIds.length > 0
+                ? `🔍 网页横向对比 (已选 ${selectedRunIds.length} 批)`
+                : "🔍 网页横向对比 (全部有效批次)"}
+            </button>
             <button
               type="button"
               className="btn btn-primary btn-sm"

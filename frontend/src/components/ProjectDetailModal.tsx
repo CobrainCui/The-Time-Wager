@@ -116,65 +116,67 @@ function RulesSection({
   const penaltyRows = rankRewardRows(resolvePenalties(project, tierCount));
   const settlementDetail = SETTLEMENT_TIMING_DETAIL[type] ?? SETTLEMENT_TIMING_DETAIL.short;
 
-  const settlementBlock = (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-      <div>
-        <div style={ruleLabel}>结算时间</div>
-        <p style={ruleValue}>{settlementDetail}</p>
-      </div>
-      <div>
-        <div style={ruleLabel}>牌面</div>
-        <p style={ruleValue}>{PROJECT_BOARD_PERSISTENCE_DETAIL}</p>
-      </div>
+  const settlementTimingBlock = (
+    <div>
+      <div style={ruleLabel}>结算时间</div>
+      <p style={ruleValue}>{settlementDetail}</p>
+    </div>
+  );
+
+  const boardPersistenceBlock = (
+    <div>
+      <div style={ruleLabel}>牌面</div>
+      <p style={ruleValue}>{PROJECT_BOARD_PERSISTENCE_DETAIL}</p>
     </div>
   );
 
   if (type === "short") {
+    const penaltyByRank = new Map(penaltyRows.map((r) => [r.rank, r.value]));
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-        {settlementBlock}
+        {settlementTimingBlock}
         <div>
           <div style={ruleLabel}>基础回报</div>
           <p style={ruleValue}>本轮每投入 1 点精力，回报 10 财富（只发给本轮投入的人）</p>
         </div>
-        {rankRows.length > 0 && (
+        {boardPersistenceBlock}
+        {(rankRows.length > 0 || penaltyRows.length > 0) && (
           <div>
-            <div style={ruleLabel}>排名奖励（恰好满额时，按历史累计；并列共享）</div>
+            <div style={ruleLabel}>排名结算（按历史累计投入排名；并列共享）</div>
             <RankRewardPlayerCountNote tierCount={tierCount} seatedCount={seatedCount} />
             <table style={{ width: "100%", fontSize: uiRem(0.8), borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+                  <th style={{ padding: "0.25rem 0", textAlign: "left", color: "var(--color-text-muted)", fontWeight: 700 }}>
+                    名次档位
+                  </th>
+                  <th style={{ padding: "0.25rem 0", textAlign: "right", color: "#4ade80", fontWeight: 700 }}>
+                    满额奖励
+                  </th>
+                  <th style={{ padding: "0.25rem 0", textAlign: "right", color: "#f87171", fontWeight: 700 }}>
+                    超额惩罚
+                  </th>
+                </tr>
+              </thead>
               <tbody>
-                {rankRows.map(({ rank, value }) => (
-                  <tr key={rank}>
-                    <td style={{ padding: "0.2rem 0", color: "var(--color-text-muted)" }}>第 {rank} 名档</td>
-                    <td style={{ padding: "0.2rem 0", fontFamily: "var(--font-mono)", textAlign: "right" }}>
-                      +{value} 财富
-                    </td>
-                  </tr>
-                ))}
+                {rankRows.map(({ rank, value }) => {
+                  const penaltyVal = penaltyByRank.get(rank);
+                  return (
+                    <tr key={rank} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
+                      <td style={{ padding: "0.25rem 0", color: "var(--color-text-muted)" }}>第 {rank} 名档</td>
+                      <td style={{ padding: "0.25rem 0", fontFamily: "var(--font-mono)", textAlign: "right", color: "#4ade80", fontWeight: 700 }}>
+                        +{value} 财富
+                      </td>
+                      <td style={{ padding: "0.25rem 0", fontFamily: "var(--font-mono)", textAlign: "right", color: "#f87171", fontWeight: 700 }}>
+                        {penaltyVal != null ? `${penaltyVal} 财富` : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             <p style={{ ...ruleValue, marginTop: "0.35rem", fontSize: uiRem(0.75), color: "var(--color-text-muted)" }}>
               并列时均分所占用名次档位合计（向零取整）
-            </p>
-          </div>
-        )}
-        {penaltyRows.length > 0 && (
-          <div>
-            <div style={ruleLabel}>超额失败惩罚（按历史累计；并列共享）</div>
-            <table style={{ width: "100%", fontSize: uiRem(0.8), borderCollapse: "collapse" }}>
-              <tbody>
-                {penaltyRows.map(({ rank, value }) => (
-                  <tr key={rank}>
-                    <td style={{ padding: "0.2rem 0", color: "var(--color-text-muted)" }}>第 {rank} 名档</td>
-                    <td style={{ padding: "0.2rem 0", fontFamily: "var(--font-mono)", textAlign: "right", color: "#fca5a5" }}>
-                      {value}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p style={{ ...ruleValue, marginTop: "0.35rem", fontSize: uiRem(0.75), color: "var(--color-text-muted)" }}>
-              并列时均分所占用惩罚档位合计（向零取整）
             </p>
           </div>
         )}
@@ -189,27 +191,38 @@ function RulesSection({
   if (type === "long") {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-        {settlementBlock}
+        {settlementTimingBlock}
+        <div>
+          <div style={ruleLabel}>基础回报</div>
+          <p style={ruleValue}>达到上限后：个人累计每点精力回报 15 财富（超额同样发放，无超额惩罚）</p>
+        </div>
         <div>
           <div style={ruleLabel}>跟投要求</div>
           <p style={ruleValue}>
             参与后每轮至少投 {LONG_CONTINUE_MIN_ENERGY} 点，否则视为放弃：累计每点返还 1 财富，并退出排名与时代加成
           </p>
         </div>
-        <div>
-          <div style={ruleLabel}>完成回报</div>
-          <p style={ruleValue}>达到上限后：个人累计每点精力回报 15 财富（超额同样发放，无超额惩罚）</p>
-        </div>
+        {boardPersistenceBlock}
         {rankRows.length > 0 && (
           <div>
-            <div style={ruleLabel}>排名奖励（完成时，按历史累计；并列共享）</div>
+            <div style={ruleLabel}>排名结算（完成时，按历史累计；并列共享）</div>
             <RankRewardPlayerCountNote tierCount={tierCount} seatedCount={seatedCount} />
             <table style={{ width: "100%", fontSize: uiRem(0.8), borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+                  <th style={{ padding: "0.25rem 0", textAlign: "left", color: "var(--color-text-muted)", fontWeight: 700 }}>
+                    名次档位
+                  </th>
+                  <th style={{ padding: "0.25rem 0", textAlign: "right", color: "#4ade80", fontWeight: 700 }}>
+                    完成奖励
+                  </th>
+                </tr>
+              </thead>
               <tbody>
                 {rankRows.map(({ rank, value }) => (
-                  <tr key={rank}>
-                    <td style={{ padding: "0.2rem 0", color: "var(--color-text-muted)" }}>第 {rank} 名档</td>
-                    <td style={{ padding: "0.2rem 0", fontFamily: "var(--font-mono)", textAlign: "right" }}>
+                  <tr key={rank} style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
+                    <td style={{ padding: "0.25rem 0", color: "var(--color-text-muted)" }}>第 {rank} 名档</td>
+                    <td style={{ padding: "0.25rem 0", fontFamily: "var(--font-mono)", textAlign: "right", color: "#4ade80", fontWeight: 700 }}>
                       +{value} 财富
                     </td>
                   </tr>
@@ -232,15 +245,16 @@ function RulesSection({
   const rate = getRiskRate(project.name);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-      {settlementBlock}
+      {settlementTimingBlock}
       <div>
         <div style={ruleLabel}>基础回报</div>
         <p style={ruleValue}>未超过上限：本轮每投入 1 点精力，回报 {rate} 财富</p>
       </div>
       <div>
         <div style={ruleLabel}>超过上限，投资失败</div>
-        <p style={ruleValue}>追回你在本项目上的全部历史风险收益</p>
+        <p style={ruleValue}>当轮次该项目无收益，前边轮次该项目获得的收益（若有）一并追回</p>
       </div>
+      {boardPersistenceBlock}
       <p style={{ ...ruleValue, fontSize: uiRem(0.75), color: "var(--color-text-muted)" }}>
         无排名奖励与时代加成
       </p>

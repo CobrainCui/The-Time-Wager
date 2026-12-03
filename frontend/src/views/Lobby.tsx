@@ -4,6 +4,14 @@ import { clearGameSession, loadGameSession, saveGameSession } from "../gameSessi
 import { LobbyTutorial } from "./LobbyTutorial";
 import { RuleAgentChat } from "../components/ruleAgent/RuleAgentChat";
 import { FeedbackWall } from "../components/feedback/FeedbackWall";
+import { PlayerAuthModal } from "../components/PlayerAuthModal";
+import { PlayerHistoryModal } from "../components/PlayerHistoryModal";
+import {
+  clearPlayerAuthToken,
+  fetchCurrentPlayer,
+  getPlayerAuthToken,
+  type PlayerAccount,
+} from "../api/playerAuth";
 
 const NICKNAME_KEY = "gydd_nickname";
 
@@ -48,7 +56,29 @@ export const Lobby: React.FC<Props> = () => {
   const [error, setError] = useState<string | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [account, setAccount] = useState<PlayerAccount | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authInitialTab, setAuthInitialTab] = useState<"login" | "register">("login");
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [openHistoryAfterAuth, setOpenHistoryAfterAuth] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [hasStoredSession, setHasStoredSession] = useState(() => Boolean(stored));
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchCurrentPlayer()
+      .then((acc) => {
+        if (cancelled || !acc) return;
+        setAccount(acc);
+        setName((prev) => (prev.trim() ? prev : acc.nickname));
+      })
+      .catch(() => {
+        /* ignore transient fetch failure on lobby mount */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const clearBusy = () => setBusy(null);
@@ -83,7 +113,12 @@ export const Lobby: React.FC<Props> = () => {
       session?.roomId === room && session?.playerName === playerName
         ? session.reconnectToken
         : undefined;
-    socket.emit("joinGame", { roomId: room, name: playerName, reconnectToken });
+    socket.emit("joinGame", {
+      roomId: room,
+      name: playerName,
+      reconnectToken,
+      playerAuthToken: getPlayerAuthToken() ?? undefined,
+    });
   };
 
   /** 主操作：向服务端要一个未占用的房号，然后直接进房 */
@@ -140,6 +175,26 @@ export const Lobby: React.FC<Props> = () => {
     setError(null);
   };
 
+  const openLoginModal = (tab: "login" | "register" = "login", notice: string | null = null, thenHistory = false) => {
+    setAuthInitialTab(tab);
+    setAuthNotice(notice);
+    setOpenHistoryAfterAuth(thenHistory);
+    setAuthModalOpen(true);
+  };
+
+  const handleOpenHistory = () => {
+    if (!account) {
+      openLoginModal("login", "登录后即可查看自己账号下的历史场次记录", true);
+      return;
+    }
+    setHistoryOpen(true);
+  };
+
+  const handleQuickLogout = () => {
+    clearPlayerAuthToken();
+    setAccount(null);
+  };
+
   return (
     <>
       {tutorialOpen && <LobbyTutorial playerName={name} onClose={() => setTutorialOpen(false)} />}
@@ -159,15 +214,15 @@ export const Lobby: React.FC<Props> = () => {
               <li>
                 <span className="lobby-point-icon" aria-hidden>🤖</span>
                 <span>
-                  <strong>不用等人，不用主持</strong>
-                  <em>AI 自动补位并全程陪玩，一个人也能马上开局。</em>
+                  <strong>可单人，也可多人联机</strong>
+                  <em>默认等待朋友进房，也可在准备界面一键补齐 AI 陪玩。</em>
                 </span>
               </li>
               <li>
                 <span className="lobby-point-icon" aria-hidden>👥</span>
                 <span>
-                  <strong>1–6 人开房</strong>
-                  <em>把房号发给朋友，空位自动补 AI。</em>
+                  <strong>4–6 人灵活开局</strong>
+                  <em>进房后左上角复制房间号或邀请链接，4/5/6 人局均已自动平衡。</em>
                 </span>
               </li>
               <li>
@@ -184,8 +239,61 @@ export const Lobby: React.FC<Props> = () => {
           </section>
 
           <section className="lobby-card">
+            <div className="lobby-account-bar">
+              {account ? (
+                <>
+                  <button
+                    type="button"
+                    className="lobby-account-pill"
+                    onClick={() => openLoginModal("login", null, false)}
+                    title="管理账号与修改默认昵称/密码"
+                  >
+                    <span aria-hidden>👤</span>
+                    <span>{account.nickname}</span>
+                    <em>@{account.username}</em>
+                  </button>
+                  <div className="lobby-account-actions">
+                    <button
+                      type="button"
+                      className="lobby-account-btn lobby-account-btn--history"
+                      onClick={handleOpenHistory}
+                    >
+                      📜 历史场次
+                    </button>
+                    <button
+                      type="button"
+                      className="lobby-account-btn"
+                      onClick={handleQuickLogout}
+                    >
+                      退出
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="lobby-guest-badge">游客模式（可直接开局）</span>
+                  <div className="lobby-account-actions">
+                    <button
+                      type="button"
+                      className="lobby-account-btn lobby-account-btn--primary"
+                      onClick={() => openLoginModal("login", null, false)}
+                    >
+                      玩家登录 / 注册
+                    </button>
+                    <button
+                      type="button"
+                      className="lobby-account-btn lobby-account-btn--history"
+                      onClick={handleOpenHistory}
+                    >
+                      📜 历史场次
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
             <label className="lobby-field">
-              <span>你的昵称</span>
+              <span>{account ? "本局昵称（可修改为临时昵称）" : "你的昵称"}</span>
               <input
                 className="input"
                 value={name}
@@ -217,7 +325,7 @@ export const Lobby: React.FC<Props> = () => {
               {busy === "create" ? "正在创建房间…" : busy === "join" ? "正在进入…" : "开始一局"}
             </button>
             <p className="lobby-hint">
-              默认 6 人局：你 + 5 名 AI。进房后可以改人数、难度，或等朋友进来。
+              可单人开局，也可邀朋友联机同房；进房后，所有人均可在准备界面左上角查看房间号或一键分享邀请。
             </p>
 
             <div className="lobby-divider" role="separator">
@@ -280,6 +388,32 @@ export const Lobby: React.FC<Props> = () => {
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
         source="lobby"
+      />
+      <PlayerAuthModal
+        open={authModalOpen}
+        account={account}
+        initialTab={authInitialTab}
+        notice={authNotice}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setOpenHistoryAfterAuth(false);
+        }}
+        onAuthenticated={(acc) => {
+          setAccount(acc);
+          setName(acc.nickname);
+          if (openHistoryAfterAuth) {
+            setOpenHistoryAfterAuth(false);
+            setHistoryOpen(true);
+          }
+        }}
+        onLoggedOut={() => {
+          setAccount(null);
+        }}
+      />
+      <PlayerHistoryModal
+        open={historyOpen}
+        account={account}
+        onClose={() => setHistoryOpen(false)}
       />
     </>
   );

@@ -152,6 +152,7 @@ import {
   recordPhaseChange,
 } from "../state/sessionTelemetry.js";
 import { stopActiveLabRun } from "../lab/labRunner.js";
+import { verifyPlayerToken } from "../state/playerAuthStore.js";
 
 function presencePayload(game: GameState, action: string, playerId: string) {
   return {
@@ -246,7 +247,9 @@ function ensureRoomOwner(game: GameState, preferredId?: string): void {
 function reconcileAiSeats(game: GameState): number {
   if (game.aiSeats == null) return 0;
   const humans = game.players.filter((p) => !isAiPlayer(p)).length;
-  const maxAi = Math.max(0, Math.min(5, MAX_SEATS - humans, Math.floor(game.aiSeats)));
+  const seatCap = Math.max(humans, Math.min(MAX_SEATS, game.targetSeats ?? MAX_SEATS));
+  const maxAi = Math.max(0, Math.min(5, seatCap - humans, Math.floor(game.aiSeats)));
+  game.aiSeats = maxAi;
   let removed = 0;
   while (countAiPlayers(game) > maxAi) {
     const lastAi = [...game.players].reverse().find((p) => isAiPlayer(p));
@@ -417,12 +420,13 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
 
 
   // 1. 加入房间
-  socket.on("joinGame", ({ roomId, name, reconnectToken }: { roomId: string, name: string, reconnectToken?: string }) => {
+  socket.on("joinGame", ({ roomId, name, reconnectToken, playerAuthToken }: { roomId: string, name: string, reconnectToken?: string, playerAuthToken?: string }) => {
     if (rejectStaleClient(socket)) return;
     if (!allow(`join:${socket.id}`, 10, 60_000)) {
       socket.emit("error", "加入过于频繁，请稍后再试");
       return;
     }
+    const verifiedAccount = verifyPlayerToken(playerAuthToken);
     roomId = String(roomId).trim().slice(0, MAX_ROOM_ID_LENGTH);
     const playerName = String(name).trim().slice(0, MAX_PLAYER_NAME_LENGTH);
     if (!roomId || !playerName) return;
@@ -450,9 +454,22 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     }
     let player = existingGame?.players.find(p => p.name === playerName);
 
-    if (!player && existingGame && existingGame.players.length >= 6) {
-      socket.emit("error", "房间已满 (Max 6)");
-      return;
+    if (!player && existingGame && existingGame.players.length >= MAX_SEATS) {
+      if (existingGame.phase === "ROOM_WAITING") {
+        const lastAi = [...existingGame.players].reverse().find((p) => isAiPlayer(p));
+        if (lastAi && removeAiPlayer(existingGame, lastAi.id)) {
+          if (existingGame.aiSeats != null && existingGame.aiSeats > 0) {
+            existingGame.aiSeats = Math.max(0, existingGame.aiSeats - 1);
+          }
+          existingGame.logs.push(`🤖 新玩家进房，AI「${lastAi.name}」让出座位`);
+        } else {
+          socket.emit("error", "房间已满 (Max 6)");
+          return;
+        }
+      } else {
+        socket.emit("error", "房间已满 (Max 6)");
+        return;
+      }
     }
     // 开局后不再接受新座位：中途加入会打乱精力桌、排名奖档位与社区财富。
     // 已有座位的重连不受影响。
@@ -550,6 +567,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     socket.data.gameRoomId = roomId;
 
     if (player) {
+      if (verifiedAccount && !player.accountId) {
+        player.accountId = verifiedAccount.id;
+        player.accountUsername = verifiedAccount.username;
+      }
       const rejoining = !player.connected;
       bindPlayerSocket(io, game, player, socket, { rejoining });
       appendSessionEvent(
@@ -562,6 +583,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       const newPlayer: Player = {
         id: randomUUID(),
         name: playerName,
+        ...(verifiedAccount
+          ? { accountId: verifiedAccount.id, accountUsername: verifiedAccount.username }
+          : {}),
         socketId: socket.id,
         reconnectToken: issueReconnectToken(),
         connected: true,
@@ -600,6 +624,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!player.isAI) {
       // 第一个真人成为房主；后来的真人不会被 AI 挤掉
       ensureRoomOwner(game, player.id);
+      const humans = game.players.filter((p) => !isAiPlayer(p)).length;
+      if (game.targetSeats != null && humans > game.targetSeats) {
+        game.targetSeats = Math.min(MAX_SEATS, humans);
+      }
       reconcileAiSeats(game);
     }
     emitPlayerJoinSideEffects(socket, game, player);
@@ -666,11 +694,12 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   });
 
   // === 自助开局（产品版：不需要主持人） ===
-  // 房主在等待房选 AI 人数/难度并直接开局；管理端仍可覆盖。
-  socket.on("playerUpdateRoom", ({ aiSeats, aiDifficulty, autoStart } = {} as {
+  // 房主在等待房选目标人数、AI 人数/难度并直接开局；管理端仍可覆盖。
+  socket.on("playerUpdateRoom", ({ aiSeats, targetSeats, aiDifficulty, fillAi } = {} as {
     aiSeats?: number;
+    targetSeats?: number;
     aiDifficulty?: string;
-    autoStart?: boolean;
+    fillAi?: boolean;
   }) => {
     if (rejectStaleClient(socket)) return;
     const roomId = getRoomId(socket);
@@ -686,9 +715,25 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       socket.emit("error", "对局已经开始，不能再改设置");
       return;
     }
-    if (aiSeats != null) {
-      const humans = game.players.filter((p) => !isAiPlayer(p)).length;
-      const maxAi = Math.max(0, Math.min(5, MAX_SEATS - humans));
+    const humans = game.players.filter((p) => !isAiPlayer(p)).length;
+    if (targetSeats != null) {
+      const minTarget = Math.max(MIN_PLAYERS_TO_START, humans);
+      const nextTarget = Math.max(minTarget, Math.min(MAX_SEATS, Math.floor(Number(targetSeats) || MAX_SEATS)));
+      game.targetSeats = nextTarget;
+      if (game.aiSeats != null && humans + game.aiSeats > nextTarget) {
+        game.aiSeats = Math.max(0, nextTarget - humans);
+      }
+    }
+    if (fillAi === true) {
+      const desiredTarget = Math.max(
+        MIN_PLAYERS_TO_START,
+        Math.min(MAX_SEATS, game.targetSeats ?? MAX_SEATS)
+      );
+      game.targetSeats = desiredTarget;
+      game.aiSeats = Math.max(0, desiredTarget - humans);
+    } else if (aiSeats != null) {
+      const seatCap = Math.max(humans, Math.min(MAX_SEATS, game.targetSeats ?? MAX_SEATS));
+      const maxAi = Math.max(0, Math.min(5, seatCap - humans));
       game.aiSeats = Math.max(0, Math.min(maxAi, Math.floor(Number(aiSeats) || 0)));
     }
     if (typeof aiDifficulty === "string" && aiDifficulty) {
@@ -696,10 +741,6 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       for (const p of game.players) {
         if (isAiPlayer(p)) p.aiDifficulty = game.aiDifficulty;
       }
-    }
-    if (typeof autoStart === "boolean") {
-      game.autoStartCancelled = !autoStart;
-      if (!autoStart) game.autoStartAt = undefined;
     }
     const synced = syncAiSeatsToRoom(game);
     if (!synced.ok) socket.emit("error", synced.message ?? "AI 补位失败");
@@ -2155,7 +2196,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     );
   });
 
-  // 重试某个 AI（或全部）：清除故障标记并重新驱动该阶段
+  // 重试某个 AI（或全部）：清除故障标记，必要时重测连通性，再重新驱动该阶段
   socket.on("adminRetryAI", ({ roomId, targetPlayerId } = {} as {
     roomId?: string;
     targetPlayerId?: string;
@@ -2170,8 +2211,25 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       socket.emit("error", "当前没有需要重试的 AI");
       return;
     }
+    const needsPreflight =
+      game.phase === "ROOM_WAITING" ||
+      game.phase === "ERA_INTRO" ||
+      targets.some((id) => {
+        const kind = game.aiFailures?.[id]?.kind;
+        return kind === "preflight" || kind === "not_configured";
+      });
     for (const id of targets) clearAiFailure(game, id, io);
     broadcastUpdate(io, game);
+    if (AI_CONFIG.strictAgent && needsPreflight) {
+      void verifyAiAgents(game, { force: true }).then((preflight) => {
+        applyAiPreflightToGame(game, preflight);
+        broadcastUpdate(io, game);
+        socket.emit("adminAiPreflight", preflight);
+        if (preflight.ok) void handleAIPhase(game, io);
+      });
+      socket.emit("adminAiRetry", { message: `正在重新检测 ${targets.length} 个 AI 的模型连接...` });
+      return;
+    }
     void handleAIPhase(game, io);
     socket.emit("adminAiRetry", { message: `已重新驱动 ${targets.length} 个 AI，请观察是否恢复` });
   });
@@ -2841,7 +2899,11 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       socket.emit("error", "已锁定投资，无法再使用道具卡");
       return;
     }
-    if (isInvestmentBuffLockoutActive(game)) {
+    const clientActionServerMs =
+      typeof data?.clientActionServerMs === "number" && Number.isFinite(data.clientActionServerMs)
+        ? data.clientActionServerMs
+        : undefined;
+    if (isInvestmentBuffLockoutActive(game, Date.now(), clientActionServerMs)) {
       socket.emit("error", "最后 2 分钟不能使用道具卡");
       return;
     }

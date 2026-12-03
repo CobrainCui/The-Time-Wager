@@ -249,9 +249,16 @@ function isRetryable(error: unknown): boolean {
   );
 }
 
+function isNonParamBadRequest(message: string): boolean {
+  return /supported API model names|model[_\s-]*not[_\s-]*found|does not exist|invalid.*model|unknown.*model|insufficient|unauthorized|authentication|api[_\s-]*key|\b401\b|\b402\b|\b403\b/i.test(
+    message
+  );
+}
+
 function isThinkingParamBadRequest(error: unknown): boolean {
   const status = (error as { status?: number } | undefined)?.status;
   const message = error instanceof Error ? error.message : String(error);
+  if (isNonParamBadRequest(message)) return false;
   if (status === 400) return true;
   return /\b400\b|invalid.*param|unknown.*field|extra_forbidden|unrecognized|thinking_budget|enable_thinking/i.test(
     message

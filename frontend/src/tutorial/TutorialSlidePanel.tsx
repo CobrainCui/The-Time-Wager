@@ -13,11 +13,52 @@ const PROJECT_TYPE_LINE_KEY: Record<string, keyof typeof TYPE_COLORS> = {
   短期项目: "short",
   长期项目: "long",
   风险项目: "risk",
+  短期: "short",
+  长期: "long",
+  风险: "risk",
 };
 
+const RICH_COLOR_MAP: Record<string, string> = {
+  green: "#4ade80",
+  red: "#f87171",
+  gold: "#fbbf24",
+  blue: "#60a5fa",
+};
+
+function renderRichText(text: string): React.ReactNode {
+  const tokenRe = /(\*\*[^*]+\*\*|\{\{(?:green|red|gold|blue):[^}]+\}\})/g;
+  const parts = text.split(tokenRe);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return (
+        <strong key={idx} style={{ color: "#f8fafc", fontWeight: 700 }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    const colorMatch = part.match(/^\{\{(green|red|gold|blue):([^}]+)\}\}$/);
+    if (colorMatch) {
+      const color = RICH_COLOR_MAP[colorMatch[1]] ?? "#f8fafc";
+      return (
+        <strong key={idx} style={{ color, fontWeight: 700 }}>
+          {colorMatch[2]}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 function renderTutorialLine(line: string) {
-  const match = line.match(/^(短期项目|长期项目|风险项目)：(.+)$/);
-  if (!match) return { bullet: "•", body: line, accent: "#c9973a" as const };
+  const match = line.match(/^(短期项目|长期项目|风险项目|短期|长期|风险)：(.+)$/);
+  if (!match) {
+    return {
+      bullet: "•",
+      body: <span style={{ color: "var(--color-text-secondary)" }}>{renderRichText(line)}</span>,
+      accent: "#c9973a" as const,
+    };
+  }
 
   const label = match[1];
   const typeKey = PROJECT_TYPE_LINE_KEY[label];
@@ -27,7 +68,7 @@ function renderTutorialLine(line: string) {
     body: (
       <>
         <strong style={{ color }}>{label}</strong>
-        <span style={{ color: "var(--color-text-secondary)" }}>：{match[2]}</span>
+        <span style={{ color: "var(--color-text-secondary)" }}>：{renderRichText(match[2])}</span>
       </>
     ),
   };

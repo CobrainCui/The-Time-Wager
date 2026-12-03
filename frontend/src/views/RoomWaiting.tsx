@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { GameState, Player } from "../types";
 import { aiDifficultyLabel, isAiPlayer } from "../utils/isAiPlayer";
-import { AutoHostCountdown } from "../components/AutoHostCountdown";
 import { socket } from "../socket";
 
 interface Props {
@@ -40,10 +39,11 @@ function copyText(text: string): Promise<boolean> {
 
 /**
  * 等待房（自助开局）。
- * 房主在这里决定「和几个 AI 打、多难」，然后直接开始，不需要主持人。
+ * 房主在这里选择人数规模（4/5/6人）、是否补入 AI 及难度，然后手动确认开局。
+ * 所有进入房间的玩家都可以在左上角看见房间号并复制邀请。
  */
 export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIssueFeedback }) => {
-  const [copied, setCopied] = useState<"code" | "link" | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,13 +51,17 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
   const aiPlayers = game.players.filter((p) => isAiPlayer(p));
   const humanSeats = humans.length;
   const connectedHumans = humans.filter((p) => p.connected).length;
-  const maxAi = Math.max(0, Math.min(5, MAX_SEATS - humanSeats));
-  const minAi = Math.max(0, Math.min(maxAi, MIN_PLAYERS - humanSeats));
-  const aiValue = Math.max(0, Math.min(game.aiSeats ?? MAX_SEATS - humanSeats, maxAi));
-  const target = Math.min(MAX_SEATS, humanSeats + aiValue);
+  const targetSeats = Math.max(
+    Math.max(MIN_PLAYERS, humanSeats),
+    Math.min(MAX_SEATS, game.targetSeats ?? MAX_SEATS)
+  );
+  const maxAi = Math.max(0, Math.min(5, targetSeats - humanSeats));
+  const aiValue = Math.max(0, Math.min(game.aiSeats ?? aiPlayers.length, maxAi));
+  const seatedCount = game.players.length;
+  const missingToTarget = Math.max(0, targetSeats - seatedCount);
   const isOwner = !embed && game.roomOwnerId === me.id;
   const owner = game.players.find((p) => p.id === game.roomOwnerId);
-  const canStart = target >= MIN_PLAYERS && connectedHumans >= 1;
+  const canStart = seatedCount >= MIN_PLAYERS && connectedHumans >= 1;
   const difficulty = game.aiDifficulty ?? "normal";
 
   useEffect(() => {
@@ -73,7 +77,12 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
 
   const startingNow = starting && game.phase === "ROOM_WAITING";
 
-  const updateRoom = (patch: { aiSeats?: number; aiDifficulty?: string; autoStart?: boolean }) => {
+  const updateRoom = (patch: {
+    aiSeats?: number;
+    targetSeats?: number;
+    aiDifficulty?: string;
+    fillAi?: boolean;
+  }) => {
     setError(null);
     socket.emit("playerUpdateRoom", patch);
   };
@@ -88,20 +97,22 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
   const inviteLink =
     typeof window !== "undefined" ? `${window.location.origin}/?room=${game.roomId}` : game.roomId;
 
-  const handleCopy = async (kind: "code" | "link") => {
-    const ok = await copyText(kind === "code" ? game.roomId : inviteLink);
+  const inviteText = `来和我玩《光阴对弈》吧！\n房间号：${game.roomId}\n点击链接直接加入：${inviteLink}`;
+
+  const handleCopyInvite = async () => {
+    const ok = await copyText(inviteText);
     if (!ok) {
-      setError(`复制失败，请手动记下房号：${game.roomId}`);
+      setError(`复制失败，请手动记下房间号：${game.roomId}`);
       return;
     }
-    setCopied(kind);
-    window.setTimeout(() => setCopied(null), 1800);
+    setCopiedInvite(true);
+    window.setTimeout(() => setCopiedInvite(false), 2000);
   };
 
   const seats = [
     ...humans.map((p) => ({ key: p.id, kind: "human" as const, player: p })),
     ...aiPlayers.map((p) => ({ key: p.id, kind: "ai" as const, player: p })),
-    ...Array.from({ length: Math.max(0, target - game.players.length) }, (_, i) => ({
+    ...Array.from({ length: Math.max(0, targetSeats - game.players.length) }, (_, i) => ({
       key: `empty-${i}`,
       kind: "empty" as const,
       player: null,
@@ -113,33 +124,35 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
       <div className="waiting-shell">
         <header className="waiting-head">
           <div>
-            <div className="waiting-kicker">房间号</div>
+            <div className="waiting-kicker">房间号（所有人可见，可发给朋友加入）</div>
             <button
               type="button"
               className="waiting-code"
-              onClick={() => void handleCopy("code")}
-              title="点击复制房号"
+              onClick={() => void handleCopyInvite()}
+              title="点击复制房间号与邀请链接"
             >
               {game.roomId}
-              <span>{copied === "code" ? "已复制" : "复制"}</span>
+              <span>{copiedInvite ? "✔ 已复制邀请" : "📋 复制邀请"}</span>
             </button>
           </div>
           <div className="waiting-mode">
-            {game.autoHostEnabled ? "系统主持 · 自动开局" : "等待主持人"}
+            {game.autoHostEnabled ? "系统主持 · 手动开局" : "等待主持人"}
           </div>
         </header>
 
         <p className="waiting-lead">
-          {humanSeats <= 1 ? "一个人也能玩：AI 会补齐剩下的座位。" : "把房间号发给朋友，他们可以直接加入。"}
+          {aiPlayers.length === 0
+            ? "默认不加入 AI，可等待朋友输入房间号进房；也可以由房主一键补齐 AI 陪玩。"
+            : "点击左上角「复制邀请」即可把房间号与直达链接一起发给朋友，真人加入时 AI 会自动让位。"}
         </p>
 
         <div className="waiting-progress">
           <div className="waiting-progress-label">
             <strong>{humanSeats}</strong> 名真人 · <strong>{aiPlayers.length}</strong> 名 AI
-            <span>目标 {target} 人</span>
+            <span>目标 {targetSeats} 人局</span>
           </div>
           <div className="waiting-progress-bar">
-            <i style={{ width: `${Math.min(100, (game.players.length / target) * 100)}%` }} />
+            <i style={{ width: `${Math.min(100, (seatedCount / targetSeats) * 100)}%` }} />
           </div>
         </div>
 
@@ -151,7 +164,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
                   <span className="waiting-seat-avatar" aria-hidden>＋</span>
                   <span className="waiting-seat-body">
                     <strong>空座</strong>
-                    <em>开局时补 AI，或等朋友加入</em>
+                    <em>等朋友加入，或由房主点「一键补齐 AI 玩家」</em>
                   </span>
                 </li>
               );
@@ -188,18 +201,39 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
           <section className="waiting-owner" aria-label="对局设置">
             <div className="waiting-setting">
               <div className="waiting-setting-label">
-                <strong>AI 对手</strong>
+                <strong>本局人数</strong>
+                <em>4 / 5 / 6 人局均已自动平衡精力与奖池</em>
+              </div>
+              <div className="waiting-segments" role="group" aria-label="本局人数">
+                {([4, 5, 6] as const).map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    className={targetSeats === count ? "is-active" : ""}
+                    onClick={() => updateRoom({ targetSeats: count })}
+                    disabled={startingNow || humanSeats > count}
+                    title={humanSeats > count ? `当前已有 ${humanSeats} 名真人` : undefined}
+                  >
+                    {count} 人局
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="waiting-setting">
+              <div className="waiting-setting-label">
+                <strong>AI 玩家</strong>
                 <em>
                   {maxAi === 0
-                    ? "房间已满 6 名真人"
-                    : `可设 ${minAi}–${maxAi} 名；总人数至少 ${MIN_PLAYERS} 人`}
+                    ? `已满 ${targetSeats} 名真人`
+                    : `可设 0–${maxAi} 名；选择 0 名即可纯真人对局`}
                 </em>
               </div>
-              <div className="waiting-stepper" role="group" aria-label="AI 对手数量">
+              <div className="waiting-stepper" role="group" aria-label="AI 玩家数量">
                 <button
                   type="button"
                   onClick={() => updateRoom({ aiSeats: aiValue - 1 })}
-                  disabled={startingNow || aiValue <= minAi}
+                  disabled={startingNow || aiValue <= 0}
                   aria-label="减少 AI"
                 >
                   −
@@ -216,10 +250,21 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
               </div>
             </div>
 
+            {missingToTarget > 0 && maxAi > 0 && (
+              <button
+                type="button"
+                className="btn waiting-fill-ai-btn"
+                onClick={() => updateRoom({ fillAi: true, targetSeats })}
+                disabled={startingNow}
+              >
+                🤖 一键补齐 AI 玩家（补 {missingToTarget} 名至 {targetSeats} 人）
+              </button>
+            )}
+
             <div className="waiting-setting">
               <div className="waiting-setting-label">
                 <strong>AI 难度</strong>
-                <em>简单适合第一次玩</em>
+                <em>普通为资深牌桌高手，困难更擅长心机博弈</em>
               </div>
               <div className="waiting-segments" role="group" aria-label="AI 难度">
                 {(["easy", "normal", "hard"] as const).map((d) => (
@@ -242,43 +287,28 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
               onClick={startGame}
               disabled={startingNow || !canStart}
             >
-              {startingNow ? "正在准备 AI…" : `开始对局（${target} 人）`}
+              {startingNow ? "正在准备对局…" : `开始对局（${seatedCount} 人）`}
             </button>
             {!canStart && (
               <p className="waiting-note">
-                还差 {MIN_PLAYERS - target} 人：把 AI 加到 {Math.max(0, MIN_PLAYERS - humanSeats)} 名，或邀请朋友加入。
+                至少需要 {MIN_PLAYERS} 人才能开局（还差 {MIN_PLAYERS - seatedCount} 人）：可等待朋友进房，或点击上方「一键补齐 AI 玩家」。
               </p>
             )}
             {error && <p className="waiting-error" role="alert">{error}</p>}
             <p className="waiting-note waiting-note--muted">
-              设置仅本房间生效，开局后锁定。
+              不会自动倒计时开局；所有设置仅本房间生效，房主点「开始对局」后锁定。
             </p>
           </section>
         ) : (
           <section className="waiting-wait" aria-live="polite">
             <span className="waiting-wait-icon" aria-hidden>⏳</span>
-            <strong>{owner ? `等待房主 ${owner.name} 开始对局` : "等待房主开始对局"}</strong>
-            <em>房主可以调整 AI 人数与难度并直接开局</em>
+            <strong>{owner ? `等待房主 ${owner.name} 确认开局` : "等待房主确认开局"}</strong>
+            <em>你也可以点击左上角「复制邀请」把房间分享给其他朋友</em>
             {startingNow && <em>正在准备…</em>}
           </section>
         )}
 
         <div className="waiting-foot">
-          {game.autoStartAt != null && (
-            <AutoHostCountdown at={game.autoStartAt} serverNow={game.serverNow} label="自动开局" />
-          )}
-          {isOwner && (
-            <button
-              type="button"
-              className="waiting-invite"
-              onClick={() => updateRoom({ autoStart: game.autoStartCancelled === true })}
-            >
-              {game.autoStartCancelled ? "开启自动开局" : "先等朋友（取消自动开局）"}
-            </button>
-          )}
-          <button type="button" className="waiting-invite" onClick={() => void handleCopy("link")}>
-            {copied === "link" ? "✔ 邀请链接已复制" : "🔗 复制邀请链接"}
-          </button>
           {!embed && onOpenIssueFeedback && (
             <button
               type="button"

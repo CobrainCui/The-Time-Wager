@@ -5,6 +5,7 @@ import type { SessionListItem, SessionListResponse, SessionListStatus, SessionSt
 
 interface Props {
   onBack: () => void;
+  onOpenReplay?: (item: SessionListItem) => void;
 }
 
 function formatDateTime(ts: number): string {
@@ -56,7 +57,7 @@ async function downloadExport(sessionId: string, format: "json" | "xlsx") {
   URL.revokeObjectURL(url);
 }
 
-export const AdminSessionHistory: React.FC<Props> = ({ onBack }) => {
+export const AdminSessionHistory: React.FC<Props> = ({ onBack, onOpenReplay }) => {
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [list, setList] = useState<SessionListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -355,7 +356,15 @@ export const AdminSessionHistory: React.FC<Props> = ({ onBack }) => {
                     <td style={{ padding: "0.65rem 1rem", textAlign: "right", fontFamily: "var(--font-mono)" }}>
                       {item.communityWealth.toLocaleString()}
                     </td>
-                    <td style={{ padding: "0.65rem 1rem", textAlign: "center" }}>{item.playerCount || "—"}</td>
+                    <td style={{ padding: "0.65rem 1rem", textAlign: "center" }}>
+                      <div>{item.playerCount || "—"}</div>
+                      {item.playersSummary.length > 0 && (
+                        <div style={{ fontSize: uiRem(0.66), color: "#94a3b8", whiteSpace: "nowrap" }}>
+                          🧑{item.playersSummary.filter((p) => !p.isAI).length} · 🤖
+                          {item.playersSummary.filter((p) => p.isAI).length}
+                        </div>
+                      )}
+                    </td>
                     <td
                       style={{
                         padding: "0.65rem 1rem",
@@ -398,6 +407,16 @@ export const AdminSessionHistory: React.FC<Props> = ({ onBack }) => {
                       )}
                     </td>
                     <td style={{ padding: "0.65rem 1rem", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {item.hasSnapshot && onOpenReplay && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => onOpenReplay(item)}
+                          style={{ marginRight: "0.3rem" }}
+                        >
+                          📊 完整复盘
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -564,6 +583,19 @@ export const AdminSessionHistory: React.FC<Props> = ({ onBack }) => {
                   复盘含 JSON 与 Excel，请分别下载（浏览器可能拦截第二个文件）。
                 </p>
                 <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  {onOpenReplay && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        const target = detail;
+                        setDetail(null);
+                        onOpenReplay(target);
+                      }}
+                    >
+                      📊 打开完整复盘页
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"

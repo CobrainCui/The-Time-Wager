@@ -149,10 +149,18 @@ export function chooseInvestment(
   const longs = projects.filter((p) => p.type === "long");
   const risks = projects.filter((p) => p.type === "risk");
 
+  const styleBucket = profile.freeform ? hash(`${ai.id}:style`) % 5 : -1;
+  const freeformShort =
+    styleBucket === 0 ? 1.25 : styleBucket === 1 ? 0.8 : styleBucket === 2 ? 1.1 : styleBucket === 3 ? 0.9 : 1.0;
+  const freeformLong =
+    styleBucket === 0 ? 0.8 : styleBucket === 1 ? 1.35 : styleBucket === 2 ? 0.95 : styleBucket === 3 ? 1.15 : 1.05;
+  const freeformRisk =
+    styleBucket === 0 ? 0.9 : styleBucket === 1 ? 0.85 : styleBucket === 2 ? 1.3 : styleBucket === 3 ? 1.15 : 0.75;
+
   const weights = [
-    { type: "short" as const, weight: profile.shortBias },
-    { type: "long" as const, weight: profile.longBias },
-    { type: "risk" as const, weight: profile.riskBias },
+    { type: "short" as const, weight: profile.shortBias * freeformShort },
+    { type: "long" as const, weight: profile.longBias * freeformLong },
+    { type: "risk" as const, weight: profile.riskBias * freeformRisk },
   ];
   const totalWeight = weights.reduce((s, w) => s + w.weight, 0) || 1;
 
@@ -254,11 +262,10 @@ export function chooseCoffee(game: GameState, ai: Player, profile: AiProfile): n
   const available = playerAvailableWealth(game, ai);
   const maxCups = Math.floor(available / COFFEE_WEALTH_COST);
   if (maxCups <= 0) return 0;
-  if (profile.difficulty === "easy") return 0;
-
   const energy = spendableEnergy(ai);
   const wantsEnergy =
     energy <= 5 ||
+    (profile.difficulty === "hard" && energy <= 7) ||
     (!profile.freeform && profile.persona === "瞬刻炼金士" && energy <= 8) ||
     (!profile.freeform &&
       profile.persona === "涌机触发者" &&
@@ -266,7 +273,7 @@ export function chooseCoffee(game: GameState, ai: Player, profile: AiProfile): n
       firstRiskProject(game));
   if (!wantsEnergy) return 0;
 
-  const cap = profile.difficulty === "hard" ? 2 : 1;
+  const cap = profile.difficulty === "easy" ? 1 : 2;
   return Math.min(cap, maxCups);
 }
 
@@ -376,9 +383,18 @@ export function chooseChat(game: GameState, ai: Player, profile: AiProfile): str
     : CHAT_TEMPLATES[profile.persona ?? ""] ?? CHAT_TEMPLATES["自由发挥"];
   const text = deterministicPick(templates, `${ai.id}:chat:${game.globalRound}`);
   if (!text) return [];
-  // 领跑时换一句，避免机械重复
-  if (ai.rank === 1 && (ai.wealth ?? 0) > 0) {
-    return ["我先领跑，各位这轮加油。"];
+  // 仅当确实是唯一领跑者时才可能触发领跑台词，避免多名并列第 1 集体复读
+  const isSoleLeader =
+    ai.rank === 1 &&
+    (ai.wealth ?? 0) > 0 &&
+    game.players.filter((p) => (p.wealth ?? 0) === (ai.wealth ?? 0)).length === 1;
+  if (isSoleLeader) {
+    return [
+      deterministicPick(
+        ["我先领跑一步，各位这轮加油。", "暂时领先一点，这轮我稳着来。"],
+        `${ai.id}:lead:${game.globalRound}`
+      ) ?? text,
+    ];
   }
   return [text];
 }
@@ -421,14 +437,15 @@ export function chooseAuctionAction(
   }
 
   if (current === 0) {
-    if (value >= 14 || profile.difficulty === "hard") {
+    if (value >= 14 || profile.difficulty !== "easy") {
       return { action: "bid", amount: minNext, reasoning: "起拍价拿一张有用的卡" };
     }
     return { action: "pass", reasoning: "这张卡对我价值不高" };
   }
 
-  // 已有人出价：只有卡牌价值明显高于下一口才继续加
-  if (value >= minNext * 1.25) {
+  // 已有人出价：困难档更积极竞价，其余档要求卡牌价值明显高于下一口
+  const ratioThreshold = profile.difficulty === "hard" ? 1.05 : 1.25;
+  if (value >= minNext * ratioThreshold) {
     return { action: "bid", amount: minNext, reasoning: "卡牌价值仍高于下一口" };
   }
   return { action: "pass", reasoning: "加价不划算了" };
@@ -466,7 +483,8 @@ export function chooseCommunityName(game: GameState, ai: Player): string {
 export function buildFallbackInvestmentPlan(
   game: GameState,
   ai: Player,
-  profile: AiProfile = profileForPlayer(ai)
+  profile: AiProfile = profileForPlayer(ai),
+  options: { includeSocial?: boolean } = {}
 ): AiInvestmentPlan {
   const coffee = chooseCoffee(game, ai, profile);
   const budget = spendableEnergy(ai) + coffee * COFFEE_ENERGY_GAIN;
@@ -474,8 +492,9 @@ export function buildFallbackInvestmentPlan(
   // 做空不要选自己本轮要投的项目
   const ownProjects = new Set(Object.keys(investment).map(Number));
   const useCard = chooseBuff(game, ai, profile, ownProjects);
-  const transfer = chooseTransfer(game, ai, profile);
-  const messages = chooseChat(game, ai, profile);
+  const includeSocial = options.includeSocial !== false;
+  const transfer = includeSocial ? chooseTransfer(game, ai, profile) : null;
+  const messages = includeSocial ? chooseChat(game, ai, profile) : [];
   return {
     reasoning: `${profile.personaLabel}（${profile.difficulty}）本地策略：${coffee ? `买 ${coffee} 杯咖啡；` : ""}按 ROI 分配精力。`,
     messages,
@@ -527,7 +546,7 @@ export function sanitizeInvestmentPlan(
     Math.min(
       Math.floor(Number(raw?.coffee) || 0),
       Math.floor(playerAvailableWealth(game, ai) / COFFEE_WEALTH_COST),
-      profile.difficulty === "easy" ? 0 : 2
+      profile.difficulty === "easy" ? 1 : 2
     )
   );
 

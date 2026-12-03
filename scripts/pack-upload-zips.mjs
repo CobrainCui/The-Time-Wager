@@ -28,8 +28,10 @@ def zip_dir(src: Path, dest: Path, arc_prefix: str = ""):
                 full = Path(dirpath) / name
                 rel = full.relative_to(src).as_posix()
                 arc = f"{arc_prefix}{rel}" if arc_prefix else rel
-                # ZipInfo with UTF-8 flag
+                # ZipInfo with UTF-8 flag + world-readable Unix mode (avoids 0600 403 on Nginx)
                 info = zipfile.ZipInfo(arc)
+                info.create_system = 3
+                info.external_attr = 0o100644 << 16
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.flag_bits |= 0x800  # language encoding flag (UTF-8)
                 data = full.read_bytes()
@@ -60,6 +62,8 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
             raise SystemExit(f"missing {src}")
         if src.is_file():
             info = zipfile.ZipInfo(arc_base)
+            info.create_system = 3
+            info.external_attr = (0o100600 if arc_base == ".env" else 0o100644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             info.flag_bits |= 0x800
             zf.writestr(info, src.read_bytes())
@@ -70,6 +74,8 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
                     rel = full.relative_to(src).as_posix()
                     arc = f"{arc_base}/{rel}"
                     info = zipfile.ZipInfo(arc)
+                    info.create_system = 3
+                    info.external_attr = 0o100644 << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
                     info.flag_bits |= 0x800
                     zf.writestr(info, full.read_bytes())

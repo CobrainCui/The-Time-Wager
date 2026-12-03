@@ -5,11 +5,14 @@ import { GameState } from "../types";
 import { AdminView } from "../views/AdminView";
 import { AdminImageManager } from "./AdminImageManager";
 import { AdminSessionHistory } from "./AdminSessionHistory";
+import { AdminPlayerAccounts } from "./AdminPlayerAccounts";
+import { ProductSessionPage } from "./ProductSessionPage";
 import AdminFeedback from "./AdminFeedback";
 import { AdminLab } from "./lab/AdminLab";
 import { LabSessionPage } from "./lab/LabSessionPage";
 import { fetchLabStatus } from "./lab/labApi";
 import type { LabSessionListItem } from "./lab/LabTypes";
+import type { SessionListItem } from "./sessionTypes";
 import { AdminLogin } from "./AdminLogin";
 import { clearAdminToken, getAdminToken, setAdminToken } from "./adminToken";
 import { ConnectionGate } from "../components/ConnectionGate";
@@ -17,7 +20,7 @@ import { handleServerClientUpdateRequired } from "../bootstrapAppUpdate";
 import { useSocketConnection } from "../hooks/useSocketConnection";
 
 type AuthState = "connecting" | "login" | "authenticated";
-type AdminScreen = "rooms" | "images" | "sessions" | "feedback" | "lab";
+type AdminScreen = "rooms" | "images" | "sessions" | "feedback" | "lab" | "accounts";
 
 interface AdminRoomSummary {
   roomId: string;
@@ -53,6 +56,7 @@ export default function AdminApp() {
   const [personaImages, setPersonaImages] = useState<Record<string, number>>({});
   const [adminScreen, setAdminScreen] = useState<AdminScreen>("rooms");
   const [activeLabSession, setActiveLabSession] = useState<LabSessionListItem | null>(null);
+  const [activeProductSession, setActiveProductSession] = useState<SessionListItem | null>(null);
   const [aiPlayersEnabled, setAiPlayersEnabled] = useState(true);
   const [labTransition, setLabTransition] = useState<{
     kind: "switching" | "switched" | "finished";
@@ -417,8 +421,23 @@ export default function AdminApp() {
         )
       ) : adminScreen === "feedback" ? (
         <AdminFeedback onBack={() => setAdminScreen("rooms")} />
+      ) : adminScreen === "accounts" ? (
+        <AdminPlayerAccounts onBack={() => setAdminScreen("rooms")} />
       ) : adminScreen === "sessions" ? (
-        <AdminSessionHistory onBack={() => setAdminScreen("rooms")} />
+        activeProductSession ? (
+          <ProductSessionPage
+            session={activeProductSession}
+            onBack={() => setActiveProductSession(null)}
+          />
+        ) : (
+          <AdminSessionHistory
+            onBack={() => {
+              setActiveProductSession(null);
+              setAdminScreen("rooms");
+            }}
+            onOpenReplay={(item) => setActiveProductSession(item)}
+          />
+        )
       ) : adminScreen === "images" ? (
         <AdminImageManager
           projectImages={projectImages}
@@ -486,6 +505,13 @@ export default function AdminApp() {
                 onClick={() => setAdminScreen("sessions")}
               >
                 历史场次
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setAdminScreen("accounts")}
+              >
+                玩家账号
               </button>
               <button
                 type="button"

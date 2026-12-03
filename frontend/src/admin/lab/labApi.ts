@@ -1,5 +1,9 @@
 import { adminApiUrl, adminAuthHeaders } from "../adminFetch";
 import type {
+  LabComparisonAnalysisResponse,
+  SessionReplayReport,
+} from "../../components/replay/replayTypes";
+import type {
   LabConfigSummary,
   LabInteractionMode,
   LabLiveStatus,
@@ -42,6 +46,25 @@ export async function fetchLabRuns(params: {
 
 export async function fetchLabSessionDetail(sessionId: string): Promise<LabSessionDetail> {
   return jsonRequest<LabSessionDetail>(`/api/admin/lab/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export async function fetchLabSessionReplay(sessionId: string): Promise<SessionReplayReport> {
+  return jsonRequest<SessionReplayReport>(
+    `/api/admin/lab/sessions/${encodeURIComponent(sessionId)}/replay`
+  );
+}
+
+export async function fetchLabComparison(params: {
+  runIds?: string[];
+  includeMock?: boolean;
+}): Promise<LabComparisonAnalysisResponse> {
+  const q = new URLSearchParams({
+    includeMock: params.includeMock ? "1" : "0",
+  });
+  if (params.runIds && params.runIds.length > 0) {
+    q.set("runIds", params.runIds.join(","));
+  }
+  return jsonRequest<LabComparisonAnalysisResponse>(`/api/admin/lab/comparison?${q}`);
 }
 
 export async function runLabPreflightApi(models: string[]): Promise<LabPreflightResult> {

@@ -35,7 +35,8 @@ import {
   removeFromExpandedStack,
 } from "./chatDockOrder";
 import { ExpandedChatDockPanel } from "./ExpandedChatDockPanel";
-import { GroupChatPanel } from "./GroupChatPanel";
+import { GroupChatPanel, type GroupMemberView } from "./GroupChatPanel";
+import { isAiPlayer } from "../../utils/isAiPlayer";
 import { CreateGroupModal } from "./CreateGroupModal";
 import { groupThreadId, isGroupThreadId, parseGroupThreadId } from "./groupChatIds";
 import { mergeServerGroupMessageIntoThread } from "./groupMessageUtils";
@@ -1077,10 +1078,28 @@ export const PlayerChatSystem: React.FC<{
 
         if (thread.expanded) {
           if (thread.threadKind === "group" || isGroupThreadId(playerId)) {
+            const chatGroup = thread.groupId
+              ? game.chatGroups?.find((g) => g.id === thread.groupId)
+              : undefined;
+            const memberIds = chatGroup?.memberIds ?? [];
+            const members: GroupMemberView[] = (
+              thread.groupKind === "public" && memberIds.length === 0
+                ? game.players
+                : memberIds
+                    .map((id) => game.players.find((p) => p.id === id))
+                    .filter((p): p is Player => Boolean(p))
+            ).map((p) => ({
+              id: p.id,
+              name: p.name,
+              isMe: p.id === me.id,
+              isAI: isAiPlayer(p),
+              connected: p.connected,
+            }));
             return (
               <GroupChatPanel
                 key={playerId}
                 thread={thread}
+                members={members}
                 displayMessages={thread.messages}
                 draftsRef={draftsRef}
                 aiChatStatuses={

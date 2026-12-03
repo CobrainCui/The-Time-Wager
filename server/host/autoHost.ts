@@ -3,7 +3,6 @@ import type { GameState } from "../state/gameState.js";
 import { getCommunityNamer } from "../state/gameState.js";
 import { AI_BOT_ENABLED } from "../config/features.js";
 import { AUTO_HOST_CONFIG } from "./autoHostConfig.js";
-import { ensureAiSeatsFilled, startGameNow, resolveSeatTarget, MIN_PLAYERS_TO_START, MAX_SEATS } from "../state/gameStart.js";
 import { isInvestmentComplete, togglePlayerReady } from "../state/gameActions.js";
 import { tryAdvancePhase } from "../state/phaseController.js";
 import { recordPhaseChange, appendSessionEvent } from "../state/sessionTelemetry.js";
@@ -32,7 +31,6 @@ import { sanitizeCommunityName } from "../state/communityLeaderboard.js";
 import { ensureAiCommunityNaming, handleAIPhase, hasAiTurnInFlight } from "../ai/aiOrchestrator.js";
 import { clearActionDeadline } from "../state/actionDeadline.js";
 import { AI_CONFIG } from "../ai/aiConfig.js";
-import { canStartWithAi, verifyAiAgents } from "../ai/aiPreflight.js";
 import { broadcastUpdate } from "../network/broadcast.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
 import { hasConnectedHuman } from "../util/roomHumans.js";
@@ -99,37 +97,13 @@ function autoState(game: GameState, now: number): AutoRoomState {
   return prev;
 }
 
-/** 等待房是否具备自动开局条件（1–6 名真人；AI 开启时按房主选的人数补位） */
-function canAutoStart(game: GameState): boolean {
-  const humans = game.players.filter((p) => p.connected && !isAiPlayer(p)).length;
-  const humansNeeded = Math.max(1, AUTO_HOST_CONFIG.minPlayersToStart);
-  if (humans < humansNeeded) return false;
-  if (!AI_BOT_ENABLED) {
-    // AI 关闭时必须已有 6 名真人
-    return game.players.filter((p) => p.connected).length >= MAX_SEATS;
-  }
-  return resolveSeatTarget(game) >= MIN_PLAYERS_TO_START;
-}
-
 /**
- * 玩家加入 / 管理员打开自动主持时调用：立刻开始等待房倒计时。
- * 返回是否改动了状态。
+ * 等待房不再倒计时自动开局（由房主在准备界面手动确认开局）。
+ * 保留函数签名以兼容调用方；若残留旧的 autoStartAt 则清掉。
  */
-export function armAutoHostStart(game: GameState, now = Date.now()): boolean {
-  if (game.isLabExperiment) return false;
-  if (!game.autoHostEnabled || game.phase !== "ROOM_WAITING") return false;
-  if (game.autoStartCancelled) {
-    if (game.autoStartAt == null) return false;
-    game.autoStartAt = undefined;
-    return true;
-  }
-  if (!canAutoStart(game)) {
-    if (game.autoStartAt == null) return false;
-    game.autoStartAt = undefined;
-    return true;
-  }
-  if (game.autoStartAt != null) return false;
-  game.autoStartAt = now + AUTO_HOST_CONFIG.startDelayMs;
+export function armAutoHostStart(game: GameState, _now = Date.now()): boolean {
+  if (game.autoStartAt == null) return false;
+  game.autoStartAt = undefined;
   return true;
 }
 
@@ -392,32 +366,9 @@ export function ensureAutoHost(
   }
 
   if (game.phase === "ROOM_WAITING") {
-    if (armAutoHostStart(game, now)) {
+    if (game.autoStartAt != null) {
+      game.autoStartAt = undefined;
       if (io) broadcastUpdate(io, game);
-      return true;
-    }
-    if (game.autoStartAt != null && now >= game.autoStartAt) {
-      // 先补满 6 席，再做严格模式的模型连通性检测
-      const filled = ensureAiSeatsFilled(game);
-      if (!filled.ok) {
-        game.autoStartAt = now + 60_000;
-        game.logs.push(`⏱️ 系统自动开局被阻止：${filled.message}（60 秒后重试）`);
-        return true;
-      }
-      const gate = canStartWithAi(game);
-      if (!gate.ok) {
-        void verifyAiAgents(game);
-        game.autoStartAt = now + 5_000;
-        const note = "⏳ 系统自动主持：正在检测 AI 模型连接，通过后自动开局";
-        if (game.logs[game.logs.length - 1] !== note) game.logs.push(note);
-        return true;
-      }
-      const result = startGameNow(io, game, "auto_host");
-      if (!result.ok) {
-        // 严格 Agent 模式下模型未就绪会拒绝开局；保留 60 秒后重试，并在日志里说明原因
-        game.autoStartAt = now + 60_000;
-        game.logs.push(`⏱️ 系统自动开局被阻止：${result.message}（60 秒后重试）`);
-      }
       return true;
     }
     return false;

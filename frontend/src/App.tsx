@@ -6,6 +6,7 @@ import { DeviceClaimWait } from "./views/DeviceClaimWait";
 import { Lobby } from "./views/Lobby";
 import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
 import { clearGameSession, loadGameSession, saveReconnectToken } from "./gameSession";
+import { getPlayerAuthToken } from "./api/playerAuth";
 import { ConnectionGate } from "./components/ConnectionGate";
 import { useSocketConnection } from "./hooks/useSocketConnection";
 
@@ -16,6 +17,7 @@ function tryRejoinFromSession() {
     roomId: session.roomId,
     name: session.playerName,
     reconnectToken: session.reconnectToken,
+    playerAuthToken: getPlayerAuthToken() ?? undefined,
   });
 }
 

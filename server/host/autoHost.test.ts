@@ -10,6 +10,7 @@ import {
 import { AUTO_HOST_CONFIG } from "./autoHostConfig.js";
 import { placeAuctionBid } from "../logic/auctionCards.js";
 import { tryAdvancePhase } from "../state/phaseController.js";
+import { startGameNow } from "../state/gameStart.js";
 import { handleActionTimeExpired } from "../state/actionTimeExpiry.js";
 import { handleAIPhase, hasAiTurnInFlight } from "../ai/aiOrchestrator.js";
 
@@ -44,10 +45,10 @@ function roomId(suffix: string): string {
   return `auto-host-${suffix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-test("auto host starts a ready waiting room; with humans it waits at era intro and reminds", () => {
+test("waiting room does not auto-start; after manual start with humans it waits at era intro and reminds", () => {
   const game = createInitialGame(roomId("start"), []);
   game.autoHostEnabled = true;
-  // 产品版正式开局固定 6 席；本用例用 6 名真人避免依赖 AI Key
+  // 等待房有 6 名真人也不再倒计时自动开局，必须由房主手动点开始
   game.players = [
     player("h1"),
     player("h2"),
@@ -58,10 +59,14 @@ test("auto host starts a ready waiting room; with humans it waits at era intro a
   ];
 
   const t0 = 1_000_000;
-  assert.equal(armAutoHostStart(game, t0), true);
-  assert.equal(game.autoStartAt, t0 + AUTO_HOST_CONFIG.startDelayMs);
+  assert.equal(armAutoHostStart(game, t0), false);
+  assert.equal(game.autoStartAt, undefined);
+  assert.equal(ensureAutoHost(game, null, t0 + AUTO_HOST_CONFIG.startDelayMs + 1), false);
+  assert.equal(game.phase, "ROOM_WAITING");
 
-  assert.equal(ensureAutoHost(game, null, t0 + AUTO_HOST_CONFIG.startDelayMs + 1), true);
+  // 房主手动开局进入 ERA_INTRO
+  const started = startGameNow(null, game, "player");
+  assert.equal(started.ok, true);
   assert.equal(game.phase, "ERA_INTRO");
   assert.equal(game.autoStartAt, undefined);
 

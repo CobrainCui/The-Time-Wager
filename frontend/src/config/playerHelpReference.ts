@@ -150,15 +150,11 @@ export const HELP_BUFF_SETTLEMENT_BULLETS = [
 export const HELP_BUFF_USE_TIMING_BULLETS = [HELP_BUFF_TIMING_SHORT, HELP_BUFF_LOCKOUT];
 
 
-/** 侧栏「道具」面板顶部规则（分组展示） */
+/** 侧栏「道具」面板顶部规则（仅保留发动时机；打火机与做空细则放在各自卡牌介绍内） */
 export const HELP_BUFF_GUIDE_SECTIONS: { title: string; bullets: string[] }[] = [
   {
     title: "发动时机",
     bullets: [HELP_BUFF_ONCE_RULE, HELP_BUFF_TIMING_SHORT, HELP_BUFF_LOCKOUT],
-  },
-  {
-    title: "打火机与项目做空",
-    bullets: HELP_BUFF_SETTLEMENT_BULLETS,
   },
 ];
 
@@ -193,9 +189,9 @@ export const BUFF_SIDEBAR_BRIEF: Record<string, string[]> = {
     "整局默认只有一张（补发除外）",
   ],
   buff_short: [
-    "锁定前指定一个项目",
-    "结算时，该项目**全场累计精力清零**（含自己）",
-    "**已经发到手的财富不追回**",
+    "投资阶段、锁定前声明；**结算页判定**",
+    "指定一个项目，结算时**全场累计精力清零**（含长期进度，**含使用者自己**）",
+    "**已经发到手的财富不追回**；本轮不再发放回报",
   ],
   buff_work_rest: [
     "指定一名玩家（可含自己）",

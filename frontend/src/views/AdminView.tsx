@@ -1073,29 +1073,49 @@ export const AdminView: React.FC<Props> = ({
             <option value="hard">困难</option>
           </select>
           {aiCatalog?.keyConfigured && (
-            <select
-              className="input"
-              value={selectedAddModel}
-              onChange={(e) => setSelectedAddModel(e.target.value)}
-              style={{ maxWidth: "14rem", padding: "0.35rem 0.55rem" }}
-              aria-label="新增 AI 模型"
-              title="选择新增 AI 使用的模型（沿用后台密钥）"
-            >
-              <option value="">
+            <>
+              <span
+                style={{
+                  fontSize: uiRem(0.72),
+                  color: aiCatalog.isSiliconFlow ? "#a7f3d0" : "#fde68a",
+                  padding: "0.3rem 0.5rem",
+                  borderRadius: "0.45rem",
+                  background: aiCatalog.isSiliconFlow
+                    ? "rgba(16,185,129,0.12)"
+                    : "rgba(245,158,11,0.12)",
+                  border: aiCatalog.isSiliconFlow
+                    ? "1px solid rgba(16,185,129,0.35)"
+                    : "1px solid rgba(245,158,11,0.35)",
+                }}
+              >
                 {aiCatalog.isSiliconFlow
-                  ? "默认阵容（按座自动配 5 家快模）"
-                  : `默认模型（${aiCatalog.defaultModel.split("/").pop()}）`}
-              </option>
-              {aiCatalog.modelPoolGroups.map((group) => (
-                <optgroup key={group.vendor} label={group.vendor}>
-                  {group.models.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+                  ? "硅基流动 · 5家多模型可用"
+                  : `当前通道：${aiCatalog.provider}（仅支持本通道模型）`}
+              </span>
+              <select
+                className="input"
+                value={selectedAddModel}
+                onChange={(e) => setSelectedAddModel(e.target.value)}
+                style={{ maxWidth: "14rem", padding: "0.35rem 0.55rem" }}
+                aria-label="新增 AI 模型"
+                title="选择新增 AI 使用的模型（沿用后台密钥）"
+              >
+                <option value="">
+                  {aiCatalog.isSiliconFlow
+                    ? "默认阵容（按座自动配 5 家快模）"
+                    : `默认模型（${aiCatalog.defaultModel.split("/").pop()}）`}
+                </option>
+                {aiCatalog.modelPoolGroups.map((group) => (
+                  <optgroup key={group.vendor} label={group.vendor}>
+                    {group.models.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </>
           )}
           <button
             type="button"
