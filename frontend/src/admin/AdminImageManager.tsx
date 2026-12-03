@@ -18,6 +18,9 @@ import {
   type ResolvedImage,
 } from "../utils/gameImageDisplay";
 import { FATE_SKETCH_CONFIG, FATE_SKETCH_IMAGE_SLUG } from "../config/personaConfig";
+import { TAG_CATALOG } from "../config/tagCatalog";
+import { TagIconArtwork } from "../components/PlayerTagBadge";
+import { getTagCustomImageSrc } from "../utils/gameImageDisplay";
 import { useImageWithFallback } from "../hooks/useImageWithFallback";
 
 const ALL_AUCTION_BUFF_IDS = Array.from(
@@ -27,17 +30,19 @@ const ALL_AUCTION_BUFF_IDS = Array.from(
 const ERA_NAMES = ["气候", "科技", "文化", "健康", "心理"];
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
-type SectionId = "era" | "buff" | "project" | "persona";
+type SectionId = "era" | "buff" | "project" | "persona" | "tag";
 
 interface Props {
   projectImages: Record<number, number>;
   eraImages: Record<string, number>;
   buffImages: Record<string, number>;
   personaImages: Record<string, number>;
+  tagImages: Record<string, number>;
   onProjectImageVersion: (id: number, version: number) => void;
   onEraImageVersion: (eraName: string, version: number) => void;
   onBuffImageVersion: (cardId: string, version: number) => void;
   onPersonaImageVersion: (slug: string, version: number) => void;
+  onTagImageVersion: (tagId: string, version: number) => void;
   onBack: () => void;
 }
 
@@ -212,10 +217,12 @@ export const AdminImageManager: React.FC<Props> = ({
   eraImages,
   buffImages,
   personaImages,
+  tagImages,
   onProjectImageVersion,
   onEraImageVersion,
   onBuffImageVersion,
   onPersonaImageVersion,
+  onTagImageVersion,
   onBack,
 }) => {
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; fallbackSrc?: string } | null>(null);
@@ -227,6 +234,7 @@ export const AdminImageManager: React.FC<Props> = ({
     buff: null,
     project: null,
     persona: null,
+    tag: null,
   });
 
   const busy = uploadingKey !== null;
@@ -237,7 +245,7 @@ export const AdminImageManager: React.FC<Props> = ({
 
   const handleDeleteImage = async (
     id: number | string,
-    type: "project" | "era" | "buff" | "persona",
+    type: "project" | "era" | "buff" | "persona" | "tag",
     itemKey: string,
   ) => {
     if (busy) return;
@@ -249,7 +257,9 @@ export const AdminImageManager: React.FC<Props> = ({
           ? "delete-buff-image"
           : type === "persona"
             ? "delete-persona-image"
-            : "delete-image";
+            : type === "tag"
+              ? "delete-tag-image"
+              : "delete-image";
     setUploadingKey(`delete-${itemKey}`);
     try {
       const res = await fetch(adminApiUrl(`/api/${path}`), {
@@ -269,6 +279,7 @@ export const AdminImageManager: React.FC<Props> = ({
         if (type === "era") onEraImageVersion(String(id), ts);
         if (type === "project") onProjectImageVersion(Number(id), ts);
         if (type === "persona") onPersonaImageVersion(String(id), ts);
+        if (type === "tag") onTagImageVersion(String(id), ts);
       }
     } catch (err) {
       console.error("Delete failed", err);
@@ -280,7 +291,7 @@ export const AdminImageManager: React.FC<Props> = ({
 
   const handleImageUpload = (
     id: string | number,
-    type: "project" | "era" | "buff" | "persona",
+    type: "project" | "era" | "buff" | "persona" | "tag",
     itemKey: string,
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -300,6 +311,37 @@ export const AdminImageManager: React.FC<Props> = ({
     }
 
     setUploadingKey(`upload-${itemKey}`);
+
+    // 称号徽章直传 PNG/JPEG/WebP，保留透明通道与高清晰边缘
+    if (type === "tag" && (file.type === "image/png" || file.type === "image/jpeg" || file.type === "image/jpg" || file.type === "image/webp")) {
+      const formData = new FormData();
+      formData.append("id", id.toString());
+      formData.append("image", file, file.name);
+      void (async () => {
+        try {
+          const res = await fetch(adminApiUrl("/api/upload-tag-image"), {
+            method: "POST",
+            headers: adminAuthHeaders(),
+            body: formData,
+          });
+          if (res.status === 401) alert("未授权：请重新登录管理后台");
+          else if (!res.ok) alert("上传失败！");
+          else {
+            const data = (await res.json().catch(() => null)) as { timestamp?: number } | null;
+            const ts = data?.timestamp ?? Date.now();
+            onTagImageVersion(String(id), ts);
+          }
+        } catch (err) {
+          console.error(err);
+          alert("上传出错，请检查网络后重试");
+        } finally {
+          setUploadingKey(null);
+          input.value = "";
+        }
+      })();
+      return;
+    }
+
     const reader = new FileReader();
     reader.onerror = () => {
       alert("无法读取文件");
@@ -339,6 +381,9 @@ export const AdminImageManager: React.FC<Props> = ({
         const ctx = canvas.getContext("2d");
         ctx?.drawImage(img, 0, 0, width, height);
 
+        const targetMime = type === "tag" ? "image/png" : "image/jpeg";
+        const targetExt = type === "tag" ? "png" : "jpg";
+
         canvas.toBlob(async (blob) => {
           if (!blob) {
             setUploadingKey(null);
@@ -347,7 +392,7 @@ export const AdminImageManager: React.FC<Props> = ({
           }
           const formData = new FormData();
           formData.append("id", id.toString());
-          formData.append("image", blob, `${id}.jpg`);
+          formData.append("image", blob, `${id}.${targetExt}`);
 
           try {
             const res = await fetch(
@@ -359,7 +404,9 @@ export const AdminImageManager: React.FC<Props> = ({
                       ? "upload-buff-image"
                       : type === "persona"
                         ? "upload-persona-image"
-                        : "upload-image"
+                        : type === "tag"
+                          ? "upload-tag-image"
+                          : "upload-image"
                 }`,
               ),
               {
@@ -380,6 +427,7 @@ export const AdminImageManager: React.FC<Props> = ({
               if (type === "era") onEraImageVersion(String(id), ts);
               if (type === "project") onProjectImageVersion(Number(id), ts);
               if (type === "persona") onPersonaImageVersion(String(id), ts);
+              if (type === "tag") onTagImageVersion(String(id), ts);
             }
           } catch (err) {
             console.error(err);
@@ -388,7 +436,7 @@ export const AdminImageManager: React.FC<Props> = ({
             setUploadingKey(null);
             input.value = "";
           }
-        }, "image/jpeg", 0.6);
+        }, targetMime, 0.85);
       };
       img.src = ev.target.result;
     };
@@ -432,6 +480,7 @@ export const AdminImageManager: React.FC<Props> = ({
             ["buff", "道具卡面"],
             ["project", "项目图片"],
             ["persona", "人格立绘"],
+            ["tag", "称号徽章 (21)"],
           ] as [SectionId, string][]
         ).map(([id, label]) => (
           <button key={id} type="button" className="btn btn-ghost btn-sm" onClick={() => scrollToSection(id)}>
@@ -776,6 +825,117 @@ export const AdminImageManager: React.FC<Props> = ({
                         className="admin-delete-btn"
                         disabled={busy}
                         onClick={() => handleDeleteImage(slug, "persona", key)}
+                      >
+                        删除自定义
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section ref={(el) => { sectionRefs.current.tag = el; }} style={{ marginTop: "2.5rem" }}>
+          <h2 style={{ fontSize: uiRem(1.05), color: "#fde047", marginBottom: "0.75rem" }} id="admin-images-tag">
+            称号徽章（方形认真 6 枚 + 圆角娱乐 15 枚，支持 PNG / JPG / WebP）
+          </h2>
+          <p style={{ fontSize: uiRem(0.8), color: "var(--color-text-muted)", marginBottom: "1rem" }}>
+            用于个人展馆、准备室招牌佩戴与终局排行榜。未上传自定义配图时显示内置图标+色彩占位框；上传透明背景 PNG 时会保留透明边缘。
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(175px, 1fr))", gap: "1rem" }}>
+            {TAG_CATALOG.map((tag) => {
+              const key = `tag-${tag.id}`;
+              const customSrc = getTagCustomImageSrc(tag.id, tagImages);
+              const hasCustom = Boolean(customSrc);
+              const itemBusy = uploadingKey === `upload-${key}` || uploadingKey === `delete-${key}`;
+              return (
+                <div
+                  key={tag.id}
+                  style={{
+                    background: "rgba(255,255,255,0.03)",
+                    borderRadius: tag.category === "serious" ? "0.65rem" : "1.1rem",
+                    padding: "0.75rem",
+                    border: `1px solid ${hasCustom ? `${tag.color}66` : "rgba(255,255,255,0.08)"}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "0.55rem",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.35rem" }}>
+                    <span style={{ fontSize: uiRem(0.8), fontWeight: 700, color: "#f8fafc" }}>
+                      {tag.name}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: uiRem(0.62),
+                        fontWeight: 700,
+                        padding: "0.1rem 0.4rem",
+                        borderRadius: tag.category === "serious" ? "4px" : "999px",
+                        background: hasCustom ? "rgba(251,191,36,0.9)" : `${tag.color}30`,
+                        color: hasCustom ? "#0a0a0a" : tag.color,
+                      }}
+                    >
+                      {hasCustom ? "自定义" : tag.category === "serious" ? "认真·占位" : "整活·占位"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customSrc) setLightbox({ src: customSrc, alt: tag.name });
+                    }}
+                    disabled={!customSrc}
+                    aria-label={customSrc ? `放大预览：${tag.name}` : `${tag.name} 当前为占位图标`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: "0.55rem",
+                      borderRadius: tag.category === "serious" ? "0.55rem" : "0.95rem",
+                      background: "rgba(0,0,0,0.3)",
+                      border: "1px solid rgba(255,255,255,0.08)",
+                      cursor: customSrc ? "zoom-in" : "default",
+                    }}
+                  >
+                    <TagIconArtwork
+                      tag={{
+                        id: tag.id,
+                        category: tag.category,
+                        displayName: tag.name,
+                        color: tag.color,
+                        icon: tag.icon,
+                      }}
+                      tagImages={tagImages}
+                      boxSize={76}
+                    />
+                  </button>
+                  <div style={{ fontSize: uiRem(0.68), color: "var(--color-text-muted)", wordBreak: "break-all" }}>
+                    ID: {tag.id}
+                  </div>
+                  <input
+                    ref={(el) => {
+                      uploadInputRefs.current[key] = el;
+                    }}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    style={{ display: "none" }}
+                    onChange={(e) => handleImageUpload(tag.id, "tag", key, e)}
+                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "auto" }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-full"
+                      disabled={busy}
+                      onClick={() => triggerUpload(key)}
+                    >
+                      {itemBusy ? "处理中…" : "更换图片"}
+                    </button>
+                    {hasCustom && (
+                      <button
+                        type="button"
+                        className="admin-delete-btn"
+                        disabled={busy}
+                        onClick={() => handleDeleteImage(tag.id, "tag", key)}
                       >
                         删除自定义
                       </button>

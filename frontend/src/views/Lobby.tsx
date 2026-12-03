@@ -5,7 +5,8 @@ import { LobbyTutorial } from "./LobbyTutorial";
 import { RuleAgentChat } from "../components/ruleAgent/RuleAgentChat";
 import { FeedbackWall } from "../components/feedback/FeedbackWall";
 import { PlayerAuthModal } from "../components/PlayerAuthModal";
-import { PlayerHistoryModal } from "../components/PlayerHistoryModal";
+import { PlayerExhibitionModal, type ExhibitionTab } from "../components/PlayerExhibitionModal";
+import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
 import {
   clearPlayerAuthToken,
   fetchCurrentPlayer,
@@ -38,6 +39,7 @@ function normalizeRoomCode(raw: string): string {
 interface Props {
   /** 预留：大厅不再依赖对局状态 */
   game?: unknown;
+  tagImages?: Record<string, number>;
 }
 
 /**
@@ -45,7 +47,7 @@ interface Props {
  * 设计取舍：一名新玩家打开网页时只需要回答一个问题——「叫什么名字」，
  * 然后点一个按钮就能开局。房号 / 人数 / 难度全部后置。
  */
-export const Lobby: React.FC<Props> = () => {
+export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const stored = loadGameSession();
   const invitedRoom = normalizeRoomCode(
     new URLSearchParams(window.location.search).get("room") || ""
@@ -62,6 +64,7 @@ export const Lobby: React.FC<Props> = () => {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [openHistoryAfterAuth, setOpenHistoryAfterAuth] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [exhibitionTab, setExhibitionTab] = useState<ExhibitionTab>("exhibition");
   const [hasStoredSession, setHasStoredSession] = useState(() => Boolean(stored));
 
   useEffect(() => {
@@ -182,13 +185,16 @@ export const Lobby: React.FC<Props> = () => {
     setAuthModalOpen(true);
   };
 
-  const handleOpenHistory = () => {
+  const openExhibition = (tab: ExhibitionTab = "exhibition") => {
     if (!account) {
-      openLoginModal("login", "登录后即可查看自己账号下的历史场次记录", true);
+      openLoginModal("login", "登录后即可开启个人展馆、查看历史战绩与佩戴招牌称号", true);
       return;
     }
+    setExhibitionTab(tab);
     setHistoryOpen(true);
   };
+
+  const handleOpenHistory = () => openExhibition("exhibition");
 
   const handleQuickLogout = () => {
     clearPlayerAuthToken();
@@ -242,23 +248,34 @@ export const Lobby: React.FC<Props> = () => {
             <div className="lobby-account-bar">
               {account ? (
                 <>
-                  <button
-                    type="button"
-                    className="lobby-account-pill"
-                    onClick={() => openLoginModal("login", null, false)}
-                    title="管理账号与修改默认昵称/密码"
-                  >
-                    <span aria-hidden>👤</span>
-                    <span>{account.nickname}</span>
-                    <em>@{account.username}</em>
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", minWidth: 0 }}>
+                    <button
+                      type="button"
+                      className="lobby-account-pill"
+                      onClick={() => openExhibition("settings")}
+                      title="管理账号与修改默认昵称/密码"
+                    >
+                      <span aria-hidden>👤</span>
+                      <span>{account.nickname}</span>
+                      <em>@{account.username}</em>
+                    </button>
+                    {account.equippedTag && (
+                      <PlayerTagBadge
+                        tag={toBadgeVisualInput(account.equippedTag)}
+                        tagImages={tagImages}
+                        size="xs"
+                        onClick={() => openExhibition("exhibition")}
+                        title="当前佩戴招牌称号，点击打开个人展馆更换"
+                      />
+                    )}
+                  </div>
                   <div className="lobby-account-actions">
                     <button
                       type="button"
                       className="lobby-account-btn lobby-account-btn--history"
                       onClick={handleOpenHistory}
                     >
-                      📜 历史场次
+                      🏛️ 个人展馆
                     </button>
                     <button
                       type="button"
@@ -285,7 +302,7 @@ export const Lobby: React.FC<Props> = () => {
                       className="lobby-account-btn lobby-account-btn--history"
                       onClick={handleOpenHistory}
                     >
-                      📜 历史场次
+                      🏛️ 个人展馆
                     </button>
                   </div>
                 </>
@@ -410,9 +427,16 @@ export const Lobby: React.FC<Props> = () => {
           setAccount(null);
         }}
       />
-      <PlayerHistoryModal
+      <PlayerExhibitionModal
         open={historyOpen}
         account={account}
+        tagImages={tagImages}
+        initialTab={exhibitionTab}
+        onAccountUpdated={(acc) => {
+          setAccount(acc);
+          setName((prev) => (prev.trim() ? prev : acc.nickname));
+        }}
+        onLoggedOut={() => setAccount(null)}
         onClose={() => setHistoryOpen(false)}
       />
     </>

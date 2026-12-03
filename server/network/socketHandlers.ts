@@ -69,7 +69,7 @@ import {
 import { isAiPlayer } from "../util/isAiPlayer.js";
 import { STARTING_WEALTH } from "../config/startingWealth.js";
 import { TUTORIAL_MAX_STEP } from "../config/tutorial.js";
-import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions } from "../state/store.js";
+import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions, customTagImagesVersions } from "../state/store.js";
 import { sanitizeCommunityName } from "../state/communityLeaderboard.js";
 import { finalizeCommunityName } from "../state/communityNaming.js";
 import { ensureAiSeatsFilled, startGameNow, resolveSeatTarget, MAX_SEATS, MIN_PLAYERS_TO_START } from "../state/gameStart.js";
@@ -152,7 +152,7 @@ import {
   recordPhaseChange,
 } from "../state/sessionTelemetry.js";
 import { stopActiveLabRun } from "../lab/labRunner.js";
-import { verifyPlayerToken } from "../state/playerAuthStore.js";
+import { buildEquippedTagView, verifyPlayerToken } from "../state/playerAuthStore.js";
 
 function presencePayload(game: GameState, action: string, playerId: string) {
   return {
@@ -417,6 +417,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   socket.emit("syncEraImages", customEraImagesVersions);
   socket.emit("syncBuffImages", customBuffImagesVersions);
   socket.emit("syncPersonaImages", customPersonaImagesVersions);
+  socket.emit("syncTagImages", customTagImagesVersions);
 
 
   // 1. 加入房间
@@ -571,6 +572,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         player.accountId = verifiedAccount.id;
         player.accountUsername = verifiedAccount.username;
       }
+      if (player.accountId) {
+        player.equippedTag = buildEquippedTagView(player.accountId);
+      }
       const rejoining = !player.connected;
       bindPlayerSocket(io, game, player, socket, { rejoining });
       appendSessionEvent(
@@ -584,7 +588,11 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         id: randomUUID(),
         name: playerName,
         ...(verifiedAccount
-          ? { accountId: verifiedAccount.id, accountUsername: verifiedAccount.username }
+          ? {
+              accountId: verifiedAccount.id,
+              accountUsername: verifiedAccount.username,
+              equippedTag: buildEquippedTagView(verifiedAccount.id),
+            }
           : {}),
         socketId: socket.id,
         reconnectToken: issueReconnectToken(),

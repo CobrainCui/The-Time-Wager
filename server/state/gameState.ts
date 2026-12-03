@@ -5,6 +5,7 @@ import { syncChatGroupsOnRosterChange } from "../logic/chatGroups.js";
 import { shuffleArray } from "../utils/shuffle.js";
 import type { AiDifficulty } from "../ai/aiPersona.js";
 import { emptySessionTelemetry, SessionTelemetry } from "./sessionTelemetry.js";
+import type { AwardedPlayerTag, EquippedTagView } from "../logic/tagCatalog.js";
 
 export type Phase =
   | "ROOM_WAITING"
@@ -372,6 +373,12 @@ export interface Player {
   socialRankReason?: string;
   
   analysisResult?: PersonaAnalysis;
+  /** 本局终局评定的高光/整活称号（对全员广播） */
+  matchTags?: AwardedPlayerTag[];
+  /** 已登录玩家主动佩戴的招牌称号（大厅/等候室头像旁展示） */
+  equippedTag?: EquippedTagView | null;
+  /** AI 终局核对出的“说一套做一套”次数（仅用于服务端称号判定，不直接广播给玩家） */
+  speechInconsistencyCount?: number;
   // === AI 对弈相关 ===
   isAI?: boolean;
   aiPersona?: string; // e.g. "时荫植者", "瞬刻炼金士"
@@ -789,7 +796,7 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
 function freshPlayerFromIdentity(
   meta: Pick<
     Player,
-    "id" | "name" | "accountId" | "accountUsername" | "socketId" | "reconnectToken" | "connected" | "isAI" | "aiPersona" | "aiDifficulty" | "aiSlot" | "aiModelOverride" | "aiModelLabel"
+    "id" | "name" | "accountId" | "accountUsername" | "equippedTag" | "socketId" | "reconnectToken" | "connected" | "isAI" | "aiPersona" | "aiDifficulty" | "aiSlot" | "aiModelOverride" | "aiModelLabel"
   >
 ): Player {
   return {
@@ -797,6 +804,7 @@ function freshPlayerFromIdentity(
     name: meta.name,
     accountId: meta.accountId,
     accountUsername: meta.accountUsername,
+    equippedTag: meta.equippedTag,
     socketId: meta.socketId,
     reconnectToken: meta.reconnectToken,
     connected: meta.connected,
@@ -835,6 +843,7 @@ export function resetGameSession(game: GameState): void {
     name: p.name,
     accountId: p.accountId,
     accountUsername: p.accountUsername,
+    equippedTag: p.equippedTag,
     socketId: p.socketId,
     reconnectToken: p.reconnectToken,
     connected: p.connected,

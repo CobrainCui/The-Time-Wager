@@ -5,7 +5,7 @@ import { Server } from "socket.io";
 import { registerSocketHandlers } from "./network/socketHandlers.js";
 import { getGameIo, setGameIo } from "./network/gameIo.js";
 import { broadcastUpdate } from "./network/broadcast.js";
-import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions } from "./state/store.js";
+import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions, customTagImagesVersions } from "./state/store.js";
 import { handleActionTimeExpired } from "./state/actionTimeExpiry.js";
 import multer from "multer";
 import fs from "fs";
@@ -27,12 +27,18 @@ import { setLabRoomListNotifier } from "./lab/labRunner.js";
 import { broadcastAdminRoomList } from "./network/socketHandlers.js";
 import { isAllowedBuffImageId } from "./util/buffImageIds.js";
 import { isAllowedPersonaImageId } from "./config/personaImageSlugs.js";
+import { isAllowedTagImageId } from "./logic/tagCatalog.js";
 import {
+  createBadgeImageUpload,
   createImageUpload,
+  deleteUploadedBadgeImage,
   deleteUploadedJpeg,
+  detectBadgeImageExt,
   isAllowedEraImageId,
   isAllowedProjectImageId,
   isJpegBuffer,
+  resolveUploadedBadgeImage,
+  writeUploadedBadgeImage,
   writeUploadedJpeg,
 } from "./config/uploadGuards.js";
 import { sweepRateLimits, allow } from "./util/rateLimit.js";
@@ -47,6 +53,7 @@ import {
 } from "./state/communityLeaderboard.js";
 import {
   countSessionsByAccount,
+  getAccountMatchStats,
   getSessionById,
   getSessionSnapshot,
   getSessionStats,
@@ -64,6 +71,7 @@ import {
   listPlayerAccountsForAdmin,
   loginPlayerAccount,
   registerPlayerAccount,
+  setAccountEquippedTag,
   updatePlayerNickname,
   verifyPlayerToken,
 } from "./state/playerAuthStore.js";
@@ -257,12 +265,25 @@ for (const file of fs.readdirSync(uploadPersonasDir)) {
   }
 }
 
+const uploadTagsDir = path.join(__dirname, "../data/uploads_tags");
+if (!fs.existsSync(uploadTagsDir)) {
+  fs.mkdirSync(uploadTagsDir, { recursive: true });
+}
+for (const file of fs.readdirSync(uploadTagsDir)) {
+  const m = file.match(/^(.+)\.(png|jpg|webp)$/i);
+  if (!m) continue;
+  const tagId = m[1]!;
+  if (!isAllowedTagImageId(tagId)) continue;
+  customTagImagesVersions[tagId] = Date.now();
+}
+
 app.use("/uploads", express.static(uploadDir));
 app.use("/uploads_eras", express.static(uploadErasDir));
 app.use("/uploads_buffs", express.static(uploadBuffsDir));
 app.use("/uploads_personas", express.static(uploadPersonasDir));
 
 const upload = createImageUpload();
+const badgeUpload = createBadgeImageUpload();
 
 function acceptUploadedJpeg(
   req: express.Request,
@@ -347,6 +368,52 @@ app.post("/api/delete-persona-image", express.json(), requireAdminToken, (req, r
   deleteUploadedJpeg(uploadPersonasDir, id);
   customPersonaImagesVersions[id] = 0;
   io.emit("syncPersonaImages", customPersonaImagesVersions);
+  res.json({ success: true, timestamp: 0 });
+});
+
+app.get("/api/tag-images", (_req, res) => {
+  res.json({ versions: customTagImagesVersions });
+});
+
+app.get("/api/tag-images/:tagId", (req, res) => {
+  const tagId = String(req.params.tagId ?? "").trim();
+  if (!isAllowedTagImageId(tagId)) {
+    res.status(404).end();
+    return;
+  }
+  const found = resolveUploadedBadgeImage(uploadTagsDir, tagId);
+  if (!found) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader("Content-Type", found.contentType);
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.sendFile(found.filePath);
+});
+
+app.post("/api/upload-tag-image", uploadLimit, requireAdminToken, badgeUpload.single("image"), (req, res) => {
+  const { id } = req.body;
+  if (!id || typeof id !== "string") return res.status(400).json({ error: "Missing id" });
+  if (!isAllowedTagImageId(id)) return res.status(400).json({ error: "Invalid tag id" });
+  if (!req.file?.buffer) return res.status(400).json({ error: "No file uploaded" });
+  const ext = detectBadgeImageExt(req.file.buffer);
+  if (!ext) {
+    return res.status(400).json({ error: "请上传有效的 PNG、JPEG 或 WebP 图片文件" });
+  }
+  writeUploadedBadgeImage(uploadTagsDir, id, req.file.buffer, ext);
+  customTagImagesVersions[id] = Date.now();
+  io.emit("syncTagImages", customTagImagesVersions);
+  res.json({ success: true, timestamp: customTagImagesVersions[id] });
+});
+
+app.post("/api/delete-tag-image", express.json(), requireAdminToken, (req, res) => {
+  const { id } = req.body;
+  if (!id || typeof id !== "string") return res.status(400).json({ error: "Missing id" });
+  if (!isAllowedTagImageId(id)) return res.status(400).json({ error: "Invalid tag id" });
+
+  deleteUploadedBadgeImage(uploadTagsDir, id);
+  customTagImagesVersions[id] = 0;
+  io.emit("syncTagImages", customTagImagesVersions);
   res.json({ success: true, timestamp: 0 });
 });
 
@@ -727,8 +794,28 @@ app.post("/api/player/login", express.json({ limit: "8kb" }), playerAuthLimit, (
 });
 
 app.get("/api/player/me", playerApiLimit, requirePlayerAuth, (req, res) => {
-  const account = (req as express.Request & { playerAccount: ReturnType<typeof verifyPlayerToken> }).playerAccount;
-  res.json({ account });
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  res.json({ account, stats: getAccountMatchStats(account.id) });
+});
+
+app.patch("/api/player/equipped-tag", express.json({ limit: "4kb" }), playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const result = setAccountEquippedTag(account.id, req.body?.tagId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  for (const game of Object.values(rooms)) {
+    let touched = false;
+    for (const p of game.players) {
+      if (p.accountId === account.id) {
+        p.equippedTag = result.account.equippedTag;
+        touched = true;
+      }
+    }
+    if (touched) broadcastUpdate(io, game);
+  }
+  res.json({ account: result.account });
 });
 
 app.patch("/api/player/profile", express.json({ limit: "4kb" }), playerApiLimit, requirePlayerAuth, (req, res) => {

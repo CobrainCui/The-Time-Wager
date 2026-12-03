@@ -2,6 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { writeJsonAtomic } from "../util/atomicJson.js";
 import { SAFETY_NOTICE_FROM_NAME } from "../ai/aiSafety.js";
+import {
+  EquippedTagView,
+  TAG_BY_ID,
+  computeFunTagTier,
+  isAllowedTagImageId,
+  resolveTagDisplayName,
+} from "../logic/tagCatalog.js";
 
 export interface PlayerAccountRecord {
   id: string;
@@ -14,6 +21,9 @@ export interface PlayerAccountRecord {
   createdAt: number;
   updatedAt: number;
   lastLoginAt: number;
+  tagCounts?: Record<string, number>;
+  tagLastEarnedAt?: Record<string, number>;
+  equippedTagId?: string | null;
 }
 
 export interface PublicPlayerAccount {
@@ -23,6 +33,10 @@ export interface PublicPlayerAccount {
   createdAt: number;
   updatedAt: number;
   lastLoginAt: number;
+  tagCounts: Record<string, number>;
+  tagLastEarnedAt: Record<string, number>;
+  equippedTagId: string | null;
+  equippedTag: EquippedTagView | null;
 }
 
 type AccountsFile = {
@@ -89,6 +103,35 @@ function persistToDisk(): void {
   }
 }
 
+export function buildEquippedTagViewFromAccount(
+  acc: Pick<PlayerAccountRecord, "equippedTagId" | "tagCounts"> | undefined
+): EquippedTagView | null {
+  if (!acc?.equippedTagId) return null;
+  const def = TAG_BY_ID[acc.equippedTagId];
+  if (!def) return null;
+  const count = acc.tagCounts?.[acc.equippedTagId] ?? 0;
+  if (count <= 0) return null;
+  const tier: 1 | 2 | 3 = def.category === "fun" ? computeFunTagTier(count) : 1;
+  return {
+    id: def.id,
+    category: def.category,
+    displayName: resolveTagDisplayName(def, tier, false),
+    color: def.color,
+    icon: def.icon,
+    tier,
+  };
+}
+
+export function buildEquippedTagView(accountId: string | undefined): EquippedTagView | null {
+  if (!accountId) return null;
+  return buildEquippedTagViewFromAccount(accountsById.get(accountId));
+}
+
+export function getAccountTagCounts(accountId: string): Record<string, number> {
+  const acc = accountsById.get(accountId);
+  return acc?.tagCounts ? { ...acc.tagCounts } : {};
+}
+
 function toPublicAccount(acc: PlayerAccountRecord): PublicPlayerAccount {
   return {
     id: acc.id,
@@ -97,6 +140,10 @@ function toPublicAccount(acc: PlayerAccountRecord): PublicPlayerAccount {
     createdAt: acc.createdAt,
     updatedAt: acc.updatedAt,
     lastLoginAt: acc.lastLoginAt,
+    tagCounts: acc.tagCounts ? { ...acc.tagCounts } : {},
+    tagLastEarnedAt: acc.tagLastEarnedAt ? { ...acc.tagLastEarnedAt } : {},
+    equippedTagId: acc.equippedTagId ?? null,
+    equippedTag: buildEquippedTagViewFromAccount(acc),
   };
 }
 
@@ -345,6 +392,50 @@ export function adminResetPlayerPassword(
   acc.passwordHash = hashPassword(p.password, salt);
   acc.passwordVersion += 1;
   acc.updatedAt = now;
+  persistToDisk();
+  return { ok: true, account: toPublicAccount(acc) };
+}
+
+export function recordAccountMatchTags(accountId: string, tagIds: string[]): void {
+  const acc = accountsById.get(accountId);
+  if (!acc || tagIds.length === 0) return;
+  const uniqueIds = [...new Set(tagIds)].filter((id) => isAllowedTagImageId(id));
+  if (uniqueIds.length === 0) return;
+  if (!acc.tagCounts) acc.tagCounts = {};
+  if (!acc.tagLastEarnedAt) acc.tagLastEarnedAt = {};
+  const now = Date.now();
+  for (const id of uniqueIds) {
+    acc.tagCounts[id] = (acc.tagCounts[id] ?? 0) + 1;
+    acc.tagLastEarnedAt[id] = now;
+  }
+  acc.updatedAt = now;
+  persistToDisk();
+}
+
+export function setAccountEquippedTag(
+  accountId: string,
+  rawTagId: unknown
+): { ok: true; account: PublicPlayerAccount } | { ok: false; status: number; message: string } {
+  const acc = accountsById.get(accountId);
+  if (!acc) return { ok: false, status: 404, message: "账号不存在" };
+
+  if (rawTagId === null || rawTagId === "" || rawTagId === undefined) {
+    acc.equippedTagId = null;
+    acc.updatedAt = Date.now();
+    persistToDisk();
+    return { ok: true, account: toPublicAccount(acc) };
+  }
+
+  const tagId = typeof rawTagId === "string" ? rawTagId.trim() : "";
+  if (!isAllowedTagImageId(tagId)) {
+    return { ok: false, status: 400, message: "无效的称号 ID" };
+  }
+  const earnedCount = acc.tagCounts?.[tagId] ?? 0;
+  if (earnedCount <= 0) {
+    return { ok: false, status: 400, message: "尚未解锁该称号，无法设为招牌佩戴" };
+  }
+  acc.equippedTagId = tagId;
+  acc.updatedAt = Date.now();
   persistToDisk();
   return { ok: true, account: toPublicAccount(acc) };
 }

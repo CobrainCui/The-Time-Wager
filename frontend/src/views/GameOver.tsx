@@ -39,6 +39,13 @@ import {
   PersonaSecondaryHints,
 } from "../components/PersonaReportSections";
 import { PersonaTypeModal } from "../components/PersonaTypeModal";
+import {
+  PlayerTagBadge,
+  TagDetailModal,
+  toBadgeVisualInput,
+  type TagDetailSelection,
+} from "../components/PlayerTagBadge";
+import { tierLabel } from "../config/tagCatalog";
 import { FeedbackWall } from "../components/feedback/FeedbackWall";
 import {
   getOwnedReviewForSession,
@@ -52,15 +59,17 @@ interface Props {
   game: GameState;
   me?: Player;
   personaImages?: Record<string, number>;
+  tagImages?: Record<string, number>;
   /** 主持嵌入：只展示公开排行，不展示个人人格块 */
   embed?: boolean;
 }
 
-export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, embed = false }) => {
+export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagImages = {}, embed = false }) => {
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<string | null>(null);
   const [pdfFeedback, setPdfFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [personaModalName, setPersonaModalName] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackMode, setFeedbackMode] = useState<"list" | "write">("list");
   const [feedbackInitialRating, setFeedbackInitialRating] = useState(0);
@@ -295,6 +304,19 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, embed 
                       {p.analysisResult.primaryPersona}
                     </span>
                   )}
+                  {p.matchTags && p.matchTags.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                      {p.matchTags.map((tag) => (
+                        <PlayerTagBadge
+                          key={tag.id}
+                          tag={toBadgeVisualInput(tag)}
+                          tagImages={tagImages}
+                          size="xs"
+                          onClick={() => setSelectedTag({ id: tag.id, ownerName: p.name, awarded: tag })}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <span style={{ fontFamily: "var(--font-mono)", fontWeight: 800, fontSize: uiRem(1.25), color: isMe ? "#fbbf24" : "var(--color-text-secondary)", marginLeft: "auto" }}>
                   {p.wealth}
@@ -362,6 +384,71 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, embed 
                 />
               </div>
             </div>
+
+            {!embed && me && me.matchTags && me.matchTags.length > 0 && (
+              <div
+                style={{
+                  background: "var(--color-bg-card)",
+                  border: "1px solid rgba(250, 204, 21, 0.28)",
+                  borderRadius: "1.25rem",
+                  padding: "1.15rem 1.25rem",
+                  marginBottom: "1rem",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: uiRem(0.76),
+                    fontWeight: 800,
+                    letterSpacing: "0.08em",
+                    color: "#fde68a",
+                    marginBottom: "0.75rem",
+                  }}
+                >
+                  🏅 本局斩获称号
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                  {me.matchTags.map((tag) => (
+                    <div
+                      key={tag.id}
+                      onClick={() => setSelectedTag({ id: tag.id, ownerName: me.name, awarded: tag })}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedTag({ id: tag.id, ownerName: me.name, awarded: tag });
+                        }
+                      }}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.38rem",
+                        padding: "0.75rem 0.9rem",
+                        borderRadius: tag.category === "serious" ? "0.65rem" : "1rem",
+                        background: `linear-gradient(135deg, ${tag.color}18, rgba(15, 23, 42, 0.65))`,
+                        border: `1px solid ${tag.color}55`,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                        <PlayerTagBadge tag={toBadgeVisualInput(tag)} tagImages={tagImages} size="md" />
+                        {tag.upgraded && (
+                          <span style={{ fontSize: uiRem(0.75), color: "#fde047", fontWeight: 700 }}>
+                            ✨ 升级！已进阶至{tierLabel(tag.tier)}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: uiRem(0.84), color: "#f1f5f9", lineHeight: 1.5 }}>
+                        {tag.blurb}
+                      </div>
+                      <div style={{ fontSize: uiRem(0.76), color: "#bae6fd" }}>
+                        依据：{tag.evidence}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div style={{ background: "var(--color-bg-card)", border: "1px solid var(--color-border)", borderRadius: "1.25rem", padding: "1.25rem", marginBottom: "1rem" }}>
               <div style={{ fontSize: uiRem(0.7), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)", marginBottom: "0.75rem" }}>
@@ -583,6 +670,12 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, embed 
           onClose={() => setPersonaModalName(null)}
         />
       )}
+
+      <TagDetailModal
+        selection={selectedTag}
+        tagImages={tagImages}
+        onClose={() => setSelectedTag(null)}
+      />
 
       {!embed && (
         <FeedbackWall

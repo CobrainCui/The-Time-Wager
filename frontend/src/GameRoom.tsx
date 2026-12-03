@@ -109,6 +109,7 @@ interface Props {
   eraImages?: Record<string, number>;
   buffImages?: Record<string, number>;
   personaImages?: Record<string, number>;
+  tagImages?: Record<string, number>;
   /** 主持嵌入观战：空座位公共页，不跟真实玩家 */
   embed?: boolean;
   /** 主持查看某玩家只读视角：真实玩家数据，禁止操作 */
@@ -129,6 +130,7 @@ export default function GameRoom({
   eraImages = {},
   buffImages = {},
   personaImages = {},
+  tagImages = {},
   embed = false,
   readOnly = false,
   hidePlayerChat = false,
@@ -323,7 +325,7 @@ export default function GameRoom({
     if (useSplit) return renderSplitView();
 
     switch (game.phase) {
-      case "ROOM_WAITING":  return <RoomWaiting game={game} me={me} embed={uiLocked} onOpenIssueFeedback={!uiLocked ? openIssueFeedback : undefined} />;
+      case "ROOM_WAITING":  return <RoomWaiting game={game} me={me} tagImages={tagImages} embed={uiLocked} onOpenIssueFeedback={!uiLocked ? openIssueFeedback : undefined} />;
       case "ERA_INTRO":       return <EraIntro game={game} me={me} eraImages={eraImages} embed={uiLocked} />;
       case "TUTORIAL":        return <TutorialView game={game} me={me} />;
       case "BUFF_USAGE":
@@ -355,7 +357,7 @@ export default function GameRoom({
       case "COMMUNITY_NAMING":return <CommunityNaming game={game} me={me} embed={uiLocked} />;
       case "GAME_OVER":       return (
         <Suspense fallback={<div className="page-center" style={{ minHeight: "40vh", color: "var(--color-text-muted)" }}>加载终局…</div>}>
-          <GameOver game={game} me={me} personaImages={personaImages} embed={uiLocked} />
+          <GameOver game={game} me={me} personaImages={personaImages} tagImages={tagImages} embed={uiLocked} />
         </Suspense>
       );
       default:

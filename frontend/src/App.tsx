@@ -6,7 +6,7 @@ import { DeviceClaimWait } from "./views/DeviceClaimWait";
 import { Lobby } from "./views/Lobby";
 import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
 import { clearGameSession, loadGameSession, saveReconnectToken } from "./gameSession";
-import { getPlayerAuthToken } from "./api/playerAuth";
+import { fetchTagImageVersions, getPlayerAuthToken } from "./api/playerAuth";
 import { ConnectionGate } from "./components/ConnectionGate";
 import { useSocketConnection } from "./hooks/useSocketConnection";
 
@@ -29,6 +29,7 @@ function App() {
   const [eraImages, setEraImages] = useState<Record<string, number>>({});
   const [buffImages, setBuffImages] = useState<Record<string, number>>({});
   const [personaImages, setPersonaImages] = useState<Record<string, number>>({});
+  const [tagImages, setTagImages] = useState<Record<string, number>>({});
   const [playerNotify, setPlayerNotify] = useState<{ seq: number; text: string } | null>(null);
   const [deviceClaimWait, setDeviceClaimWait] = useState<{
     roomId: string;
@@ -108,6 +109,18 @@ function App() {
     const onSyncEraImages = (images: Record<string, number>) => setEraImages(images);
     const onSyncBuffImages = (images: Record<string, number>) => setBuffImages(images);
     const onSyncPersonaImages = (images: Record<string, number>) => setPersonaImages(images);
+    const onSyncTagImages = (images: Record<string, number>) => setTagImages(images);
+
+    let cancelled = false;
+    fetchTagImageVersions()
+      .then((versions) => {
+        if (!cancelled && Object.keys(versions).length > 0) {
+          setTagImages((prev) => ({ ...versions, ...prev }));
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
 
     socket.on("connect", onConnect);
     socket.on("gameUpdate", onGameUpdate);
@@ -125,10 +138,12 @@ function App() {
     socket.on("syncEraImages", onSyncEraImages);
     socket.on("syncBuffImages", onSyncBuffImages);
     socket.on("syncPersonaImages", onSyncPersonaImages);
+    socket.on("syncTagImages", onSyncTagImages);
 
     if (socket.connected) tryRejoinFromSession();
 
     return () => {
+      cancelled = true;
       socket.off("connect", onConnect);
       socket.off("gameUpdate", onGameUpdate);
       socket.off("playerJoined", onPlayerJoined);
@@ -145,6 +160,7 @@ function App() {
       socket.off("syncEraImages", onSyncEraImages);
       socket.off("syncBuffImages", onSyncBuffImages);
       socket.off("syncPersonaImages", onSyncPersonaImages);
+      socket.off("syncTagImages", onSyncTagImages);
     };
   }, []);
 
@@ -200,13 +216,14 @@ function App() {
             eraImages={eraImages}
             buffImages={buffImages}
             personaImages={personaImages}
+            tagImages={tagImages}
             onExit={handleExitRoom}
           />
         </>
       ) : (
         <>
           {notifyToast}
-          <Lobby />
+          <Lobby tagImages={tagImages} />
         </>
       )}
     </ConnectionGate>

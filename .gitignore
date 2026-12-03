@@ -47,6 +47,7 @@ server/data/feedback.json*
 server/data/issue_feedback.json*
 server/data/lab_*.json*
 server/data/lab_memory/
+server/data/uploads_tags/
 
 # Misc
 .npm

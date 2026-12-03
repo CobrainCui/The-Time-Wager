@@ -8,6 +8,8 @@ import {
   getCommunityLeaderboard,
   replaceCommunityLeaderboard,
 } from "./communityLeaderboard.js";
+import type { AwardedPlayerTag } from "../logic/tagCatalog.js";
+import { isTopFinishRank } from "../logic/tagEvaluator.js";
 
 export type SessionRecordStatus = "active" | "voided";
 
@@ -18,6 +20,7 @@ export type GameSessionPlayerSummary = {
   accountId?: string;
   accountUsername?: string;
   fatePersona?: string;
+  matchTags?: AwardedPlayerTag[];
   aiModelLabel?: string;
   aiTokensUsed?: number;
 };
@@ -161,6 +164,7 @@ export function archiveCompletedSession(game: GameState): GameSessionRecord {
       ...(p.accountId ? { accountId: p.accountId } : {}),
       ...(p.accountUsername ? { accountUsername: p.accountUsername } : {}),
       fatePersona: p.analysisResult?.primaryPersona,
+      ...(p.matchTags && p.matchTags.length > 0 ? { matchTags: p.matchTags } : {}),
       ...(isAiPlayer(p)
         ? {
             aiModelLabel: p.aiModelLabel,
@@ -363,7 +367,15 @@ export type AccountSessionHistoryItem = ReturnType<typeof toListItem> & {
   myRank: number | null;
   myFatePersona: string;
   myGeneCode: string;
+  myMatchTags: AwardedPlayerTag[];
 };
+
+export interface AccountMatchStats {
+  totalGames: number;
+  wins: number;
+  topFinishes: number;
+  bestWealth: number | null;
+}
 
 function findAccountEntryInSession(s: GameSessionRecord, accountId: string) {
   const snapPlayers = s.snapshot?.players;
@@ -374,6 +386,7 @@ function findAccountEntryInSession(s: GameSessionRecord, accountId: string) {
       const me = sorted[idx] as (typeof sorted)[number] & {
         accountId?: string;
         geneCode?: string;
+        matchTags?: AwardedPlayerTag[];
       };
       return {
         matched: true as const,
@@ -383,6 +396,7 @@ function findAccountEntryInSession(s: GameSessionRecord, accountId: string) {
         rank: typeof me.rank === "number" && me.rank > 0 ? me.rank : idx + 1,
         fatePersona: me.fatePersona ?? "",
         geneCode: me.geneCode ?? "",
+        matchTags: Array.isArray(me.matchTags) ? me.matchTags : [],
       };
     }
   }
@@ -397,6 +411,7 @@ function findAccountEntryInSession(s: GameSessionRecord, accountId: string) {
       rank: sumIdx + 1,
       fatePersona: me.fatePersona ?? "",
       geneCode: "",
+      matchTags: Array.isArray(me.matchTags) ? me.matchTags : [],
     };
   }
   return { matched: false as const };
@@ -427,9 +442,32 @@ export function listSessionsForAccount(accountId: string): AccountSessionHistory
       myRank: found.rank,
       myFatePersona: found.fatePersona,
       myGeneCode: found.geneCode,
+      myMatchTags: found.matchTags,
     });
   }
   return items;
+}
+
+export function getAccountMatchStats(accountId: string): AccountMatchStats {
+  const items = listSessionsForAccount(accountId);
+  let wins = 0;
+  let topFinishes = 0;
+  let bestWealth: number | null = null;
+  for (const item of items) {
+    if (item.myRank === 1) wins += 1;
+    if (item.myRank !== null && isTopFinishRank(item.myRank, Math.max(1, item.playerCount))) {
+      topFinishes += 1;
+    }
+    if (bestWealth === null || item.myWealth > bestWealth) {
+      bestWealth = item.myWealth;
+    }
+  }
+  return {
+    totalGames: items.length,
+    wins,
+    topFinishes,
+    bestWealth,
+  };
 }
 
 export function sessionIncludesAccount(

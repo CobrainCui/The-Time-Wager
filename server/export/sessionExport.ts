@@ -60,6 +60,7 @@ function playerExportRow(p: Player, game: GameState) {
     wealthHistory: p.wealthHistory.join(","),
     fatePersona: p.analysisResult?.primaryPersona ?? "",
     geneCode: p.analysisResult?.mbtiPersona?.code ?? "",
+    matchTags: p.matchTags ?? [],
   };
 }
 

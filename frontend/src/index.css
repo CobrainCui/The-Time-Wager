@@ -6732,3 +6732,36 @@ html {
   overflow-y: auto;
   background: #070b14;
 }
+
+.tag-badge-serious {
+  border-radius: 6px;
+}
+
+.tag-badge-fun {
+  border-radius: 999px;
+}
+
+.tag-badge-serious:hover,
+.tag-badge-fun:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.tag-card-locked {
+  filter: grayscale(0.95) brightness(0.72);
+  opacity: 0.65;
+}
+
+@keyframes tagUpgradedPulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.18);
+  }
+}
+
+.tag-upgraded-pulse {
+  animation: tagUpgradedPulse 2.4s ease-in-out infinite;
+}

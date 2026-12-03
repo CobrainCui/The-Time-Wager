@@ -48,6 +48,107 @@ export function writeUploadedJpeg(dir: string, id: string, buf: Buffer): boolean
   return true;
 }
 
+const ALLOWED_BADGE_MIME = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
+export type BadgeImageExt = "png" | "jpg" | "webp";
+
+export function createBadgeImageUpload() {
+  return multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: MAX_UPLOAD_BYTES,
+      files: 1,
+      fields: 5,
+    },
+    fileFilter: (_req, file, cb) => {
+      if (ALLOWED_BADGE_MIME.has(file.mimetype)) {
+        cb(null, true);
+      } else {
+        cb(new Error("仅支持 PNG、JPEG 或 WebP 格式图片"));
+      }
+    },
+  });
+}
+
+export function detectBadgeImageExt(buf: Buffer): BadgeImageExt | null {
+  if (!buf || buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return "png";
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "jpg";
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return "webp";
+  }
+  return null;
+}
+
+function safeBadgeFilename(id: string, ext: BadgeImageExt): string {
+  const safeName = path.basename(`${id}.${ext}`);
+  if (safeName !== `${id}.${ext}`) {
+    throw new Error(`Invalid badge image id: ${id}`);
+  }
+  return safeName;
+}
+
+export function deleteUploadedBadgeImage(dir: string, id: string): void {
+  for (const ext of ["png", "jpg", "webp"] as const) {
+    const filePath = path.join(dir, safeBadgeFilename(id, ext));
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+}
+
+export function writeUploadedBadgeImage(
+  dir: string,
+  id: string,
+  buffer: Buffer,
+  ext: BadgeImageExt
+): string {
+  deleteUploadedBadgeImage(dir, id);
+  const dest = path.join(dir, safeBadgeFilename(id, ext));
+  fs.writeFileSync(dest, buffer);
+  return dest;
+}
+
+export function resolveUploadedBadgeImage(
+  dir: string,
+  id: string
+): { filePath: string; contentType: string } | null {
+  const candidates: Array<{ ext: BadgeImageExt; mime: string }> = [
+    { ext: "png", mime: "image/png" },
+    { ext: "webp", mime: "image/webp" },
+    { ext: "jpg", mime: "image/jpeg" },
+  ];
+  for (const c of candidates) {
+    const filePath = path.join(dir, safeBadgeFilename(id, c.ext));
+    if (fs.existsSync(filePath)) {
+      return { filePath, contentType: c.mime };
+    }
+  }
+  return null;
+}
+
 export function deleteUploadedJpeg(dir: string, id: string): void {
   const safeName = path.basename(`${id}.jpg`);
   if (safeName !== `${id}.jpg`) return;

@@ -146,3 +146,13 @@ export function hasPersonaCustomImage(slug: string, personaImages: Record<string
   const v = personaImages[slug];
   return v != null && v > 0;
 }
+
+export function getTagCustomImageSrc(
+  tagId: string,
+  tagImages?: Record<string, number>,
+): string | null {
+  if (isDevicePreviewSession()) return null;
+  const v = tagImages?.[tagId];
+  if (v == null || v <= 0) return null;
+  return `${BACKEND_URL}/api/tag-images/${encodeURIComponent(tagId)}?v=${v}`;
+}

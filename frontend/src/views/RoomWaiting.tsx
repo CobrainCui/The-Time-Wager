@@ -2,10 +2,12 @@ import React, { useEffect, useState } from "react";
 import { GameState, Player } from "../types";
 import { aiDifficultyLabel, isAiPlayer } from "../utils/isAiPlayer";
 import { socket } from "../socket";
+import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
 
 interface Props {
   game: GameState;
   me: Player;
+  tagImages?: Record<string, number>;
   /** 主持公共预览：不高亮座位 */
   embed?: boolean;
   /** 局中问题反馈入口 */
@@ -42,7 +44,7 @@ function copyText(text: string): Promise<boolean> {
  * 房主在这里选择人数规模（4/5/6人）、是否补入 AI 及难度，然后手动确认开局。
  * 所有进入房间的玩家都可以在左上角看见房间号并复制邀请。
  */
-export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIssueFeedback }) => {
+export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed = false, onOpenIssueFeedback }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +184,14 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, embed = false, onOpenIs
                 <span className="waiting-seat-body">
                   <strong>
                     {player.name}
+                    {player.equippedTag && (
+                      <PlayerTagBadge
+                        tag={toBadgeVisualInput(player.equippedTag)}
+                        tagImages={tagImages}
+                        size="xs"
+                        title={`${player.name} 的招牌称号：${player.equippedTag.displayName}`}
+                      />
+                    )}
                     {isMe && <span className="waiting-tag waiting-tag--me">我</span>}
                     {isOwnerSeat && <span className="waiting-tag waiting-tag--owner">房主</span>}
                     {kind === "ai" && (

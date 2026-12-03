@@ -239,6 +239,7 @@ export function serializeGameForClient(
         pendingLighterBurnNotices,
         slackedBy: _slackedBy,
         slackEnergyLost: _slackEnergyLost,
+        speechInconsistencyCount: _speechInconsistencyCount,
         inventory,
         activeBuffs,
         usedCards,

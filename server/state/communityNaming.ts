@@ -6,6 +6,13 @@ import { appendSessionEvent, recordPhaseChange } from "./sessionTelemetry.js";
 import { archiveCompletedSession } from "./sessionArchive.js";
 import { broadcastUpdate } from "../network/broadcast.js";
 import { broadcastLeaderboardToAllRooms } from "./communityLeaderboard.js";
+import { evaluateAndAssignMatchTags } from "../logic/tagEvaluator.js";
+import {
+  buildEquippedTagView,
+  getAccountTagCounts,
+  recordAccountMatchTags,
+} from "./playerAuthStore.js";
+import { isAiPlayer } from "../util/isAiPlayer.js";
 
 /**
  * 社区命名的唯一收口：玩家提交、主持代命名、AI 首富命名、自动主持兜底都走这里。
@@ -37,9 +44,24 @@ export async function finalizeCommunityName(
     }
   }
   analyzeGamePersona(game);
+  evaluateAndAssignMatchTags(
+    game,
+    game.isLabExperiment ? undefined : (accountId) => getAccountTagCounts(accountId)
+  );
   if (game.isLabExperiment) {
     if (io) broadcastUpdate(io, game);
     return;
+  }
+  for (const p of game.players) {
+    if (!isAiPlayer(p) && p.accountId) {
+      if (p.matchTags && p.matchTags.length > 0) {
+        recordAccountMatchTags(
+          p.accountId,
+          p.matchTags.map((t) => t.id)
+        );
+      }
+      p.equippedTag = buildEquippedTagView(p.accountId);
+    }
   }
   archiveCompletedSession(game);
   if (io) {

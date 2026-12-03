@@ -1,7 +1,15 @@
 import { BACKEND_URL } from "../socket";
+import type { AwardedPlayerTag, EquippedTagView } from "../types";
 import type { SessionReplayReport } from "../components/replay/replayTypes";
 
 const PLAYER_AUTH_TOKEN_KEY = "gydd_player_auth_token";
+
+export interface AccountMatchStats {
+  totalGames: number;
+  wins: number;
+  topFinishes: number;
+  bestWealth: number | null;
+}
 
 export interface PlayerAccount {
   id: string;
@@ -10,6 +18,10 @@ export interface PlayerAccount {
   createdAt: number;
   updatedAt: number;
   lastLoginAt: number;
+  tagCounts?: Record<string, number>;
+  tagLastEarnedAt?: Record<string, number>;
+  equippedTagId?: string | null;
+  equippedTag?: EquippedTagView | null;
 }
 
 export interface PlayerHistorySessionItem {
@@ -30,6 +42,7 @@ export interface PlayerHistorySessionItem {
   myRank: number | null;
   myFatePersona: string;
   myGeneCode: string;
+  myMatchTags?: AwardedPlayerTag[];
   hasSnapshot: boolean;
 }
 
@@ -106,7 +119,10 @@ export async function loginPlayer(input: {
   return data;
 }
 
-export async function fetchCurrentPlayer(): Promise<PlayerAccount | null> {
+export async function fetchCurrentPlayerProfile(): Promise<{
+  account: PlayerAccount;
+  stats: AccountMatchStats;
+} | null> {
   const token = getPlayerAuthToken();
   if (!token) return null;
   const res = await fetch(`${BACKEND_URL}/api/player/me`, {
@@ -117,8 +133,34 @@ export async function fetchCurrentPlayer(): Promise<PlayerAccount | null> {
     return null;
   }
   if (!res.ok) throw new Error(await parseErrorMessage(res, "读取账号状态失败"));
+  const data = (await res.json()) as { account: PlayerAccount; stats?: AccountMatchStats };
+  return {
+    account: data.account,
+    stats: data.stats ?? { totalGames: 0, wins: 0, topFinishes: 0, bestWealth: null },
+  };
+}
+
+export async function fetchCurrentPlayer(): Promise<PlayerAccount | null> {
+  const profile = await fetchCurrentPlayerProfile();
+  return profile?.account ?? null;
+}
+
+export async function setEquippedTag(tagId: string | null): Promise<PlayerAccount> {
+  const res = await fetch(`${BACKEND_URL}/api/player/equipped-tag`, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ tagId }),
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res, "切换佩戴招牌失败"));
   const data = (await res.json()) as { account: PlayerAccount };
   return data.account;
+}
+
+export async function fetchTagImageVersions(): Promise<Record<string, number>> {
+  const res = await fetch(`${BACKEND_URL}/api/tag-images`);
+  if (!res.ok) return {};
+  const data = (await res.json()) as { versions?: Record<string, number> };
+  return data.versions ?? {};
 }
 
 export async function updatePlayerNickname(nickname: string): Promise<PlayerAccount> {

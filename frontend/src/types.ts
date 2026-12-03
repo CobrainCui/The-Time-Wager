@@ -152,6 +152,30 @@ export interface BuffRoundNote {
   text: string;
 }
 
+export type TagCategory = "serious" | "fun";
+
+export interface AwardedPlayerTag {
+  id: string;
+  category: TagCategory;
+  name: string;
+  displayName: string;
+  color: string;
+  icon: string;
+  blurb: string;
+  evidence: string;
+  tier: 1 | 2 | 3;
+  upgraded?: boolean;
+}
+
+export interface EquippedTagView {
+  id: string;
+  category: TagCategory;
+  displayName: string;
+  color: string;
+  icon: string;
+  tier: 1 | 2 | 3;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -190,7 +214,9 @@ export interface Player {
   socialRankSource?: "auto" | "admin";
   socialRankReason?: string;
   
-  analysisResult?: PersonaAnalysis; 
+  analysisResult?: PersonaAnalysis;
+  matchTags?: AwardedPlayerTag[];
+  equippedTag?: EquippedTagView | null;
 
   isAI?: boolean;
   aiPersona?: string;

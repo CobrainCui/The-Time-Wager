@@ -68,22 +68,45 @@ function collectSamples(game: GameState, player: Player): ChatSample[] {
   }));
 }
 
-function parseRank(raw: unknown): { rank: SocialRank; reason: string } | null {
+function parseRank(raw: unknown): { rank: SocialRank; reason: string; inconsistencyCount: number } | null {
   if (!raw || typeof raw !== "object") return null;
-  const data = raw as { rank?: unknown; reason?: unknown };
+  const data = raw as { rank?: unknown; reason?: unknown; inconsistencyCount?: unknown };
   const rank = typeof data.rank === "string" ? data.rank.trim().toUpperCase() : "";
   if (!/^[A-E]$/.test(rank)) return null;
   const rawReason =
     typeof data.reason === "string" ? data.reason.replace(/\s+/g, " ").trim().slice(0, 60) : "";
   // 评定理由会进入对局日志/管理端，属于玩家可见的 AI 文本，必须过同一道输出闸门。
   const reason = rawReason ? guardAgentOutput(rawReason, "note").text.trim() : "";
-  return { rank: rank as SocialRank, reason };
+  const rawInconsistency = Number(data.inconsistencyCount);
+  const inconsistencyCount = Number.isFinite(rawInconsistency)
+    ? Math.max(0, Math.min(99, Math.floor(rawInconsistency)))
+    : 0;
+  return { rank: rank as SocialRank, reason, inconsistencyCount };
 }
 
-function buildPrompt(player: Player, samples: ChatSample[]): string {
+function collectRoundInvestmentSummary(game: GameState, player: Player): string[] {
+  const history = game.sessionTelemetry?.settlementHistory ?? [];
+  const lines: string[] = [];
+  for (const roundEntry of history) {
+    const items: string[] = [];
+    for (const r of roundEntry.results) {
+      const amt = r.playerInvestments?.[player.id] ?? 0;
+      if (amt > 0) {
+        items.push(`${r.name}(${amt})`);
+      }
+    }
+    if (items.length > 0) {
+      lines.push(`第${roundEntry.round}轮：${items.join("、")}`);
+    }
+  }
+  return lines;
+}
+
+function buildPrompt(player: Player, samples: ChatSample[], roundInvestments: string[]): string {
   return [
-    "你是桌游《光阴对弈》的社交行为评估器。",
-    "只根据下列「该玩家自己发出」的群聊、私信和转账留言，评价其社交表现；不要评价投资水平、财富或胜负。",
+    "你是桌游《光阴对弈》的社交行为与言行一致评估器。",
+    "1. 只根据下列「该玩家自己发出」的群聊、私信和转账留言，评价其社交表现（A–E），不要用财富胜负替代社交评价。",
+    "2. 同时对照其实际各轮投资记录，统计玩家明确做出「表态、承诺或声称要投/不投某项目」后，实际行动却明显相反（「说一套做一套」）的次数，记为 inconsistencyCount（若无明确承诺或无法核对记 0）。",
     "",
     "评分标准：",
     "A 优秀：主动合作、信息透明、建设性谈判、尊重他人，能促成多方共赢。",
@@ -99,7 +122,10 @@ function buildPrompt(player: Player, samples: ChatSample[]): string {
       ? samples.map((s, i) => `${i + 1}. [${s.channel}] ${s.text}`).join("\n")
       : "（本局没有发言）",
     "",
-    '只输出 JSON：{"rank":"A|B|C|D|E","reason":"20 字以内的依据"}',
+    "实际各轮项目投入记录：",
+    roundInvestments.length ? roundInvestments.join("\n") : "（无投入记录）",
+    "",
+    '只输出 JSON：{"rank":"A|B|C|D|E","reason":"20 字以内的依据","inconsistencyCount":0}',
   ].join("\n");
 }
 
@@ -111,10 +137,11 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
     player.socialRank = "C";
     player.socialRankSource = "auto";
     player.socialRankReason = "本局无发言，按中性档";
+    player.speechInconsistencyCount = 0;
     appendSessionEvent(
       game,
       "social_rank_auto",
-      { targetPlayerId: player.id, rank: "C", reason: "本局无发言", samples: 0 },
+      { targetPlayerId: player.id, rank: "C", reason: "本局无发言", samples: 0, inconsistencyCount: 0 },
       player.id
     );
     return;
@@ -124,10 +151,11 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
     player.socialRank = "B";
     player.socialRankSource = "auto";
     player.socialRankReason = "模拟自检发言记录";
+    player.speechInconsistencyCount = 0;
     appendSessionEvent(
       game,
       "social_rank_auto",
-      { targetPlayerId: player.id, rank: "B", reason: "模拟自检发言记录", samples: samples.length },
+      { targetPlayerId: player.id, rank: "B", reason: "模拟自检发言记录", samples: samples.length, inconsistencyCount: 0 },
       player.id
     );
     return;
@@ -147,18 +175,20 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
     player.socialRank = "C";
     player.socialRankSource = "auto";
     player.socialRankReason = "未配置模型，按中性档";
+    player.speechInconsistencyCount = 0;
     appendSessionEvent(
       game,
       "social_rank_auto",
-      { targetPlayerId: player.id, rank: "C", reason: "未配置模型", samples: samples.length },
+      { targetPlayerId: player.id, rank: "C", reason: "未配置模型", samples: samples.length, inconsistencyCount: 0 },
       player.id
     );
     return;
   }
 
+  const roundInvestments = collectRoundInvestmentSummary(game, player);
   const result = await askAiJson(
     "你是社交行为评估器，只输出 JSON。",
-    buildPrompt(player, samples),
+    buildPrompt(player, samples, roundInvestments),
     {
       config,
       label: "social-score",
@@ -171,6 +201,7 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
     player.socialRank = "C";
     player.socialRankSource = "auto";
     player.socialRankReason = "自动评估失败，按中性档";
+    player.speechInconsistencyCount = 0;
     appendSessionEvent(
       game,
       "social_rank_auto",
@@ -179,6 +210,7 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
         rank: "C",
         reason: "自动评估失败",
         samples: samples.length,
+        inconsistencyCount: 0,
         error: result.error ?? "invalid output",
       },
       player.id
@@ -189,6 +221,7 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
   player.socialRank = parsed.rank;
   player.socialRankSource = "auto";
   player.socialRankReason = parsed.reason || "自动评估";
+  player.speechInconsistencyCount = parsed.inconsistencyCount;
   game.logs.push(
     `🧠 社交评定：${player.name} → ${parsed.rank}${parsed.reason ? `（${parsed.reason}）` : ""}`
   );
@@ -200,6 +233,7 @@ async function scoreOne(game: GameState, player: Player): Promise<void> {
       rank: parsed.rank,
       reason: parsed.reason,
       samples: samples.length,
+      inconsistencyCount: parsed.inconsistencyCount,
     },
     player.id
   );

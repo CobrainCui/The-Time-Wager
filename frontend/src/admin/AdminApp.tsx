@@ -18,6 +18,7 @@ import { clearAdminToken, getAdminToken, setAdminToken } from "./adminToken";
 import { ConnectionGate } from "../components/ConnectionGate";
 import { handleServerClientUpdateRequired } from "../bootstrapAppUpdate";
 import { useSocketConnection } from "../hooks/useSocketConnection";
+import { adminApiUrl } from "./adminFetch";
 
 type AuthState = "connecting" | "login" | "authenticated";
 type AdminScreen = "rooms" | "images" | "sessions" | "feedback" | "lab" | "accounts";
@@ -54,6 +55,7 @@ export default function AdminApp() {
   const [eraImages, setEraImages] = useState<Record<string, number>>({});
   const [buffImages, setBuffImages] = useState<Record<string, number>>({});
   const [personaImages, setPersonaImages] = useState<Record<string, number>>({});
+  const [tagImages, setTagImages] = useState<Record<string, number>>({});
   const [adminScreen, setAdminScreen] = useState<AdminScreen>("rooms");
   const [activeLabSession, setActiveLabSession] = useState<LabSessionListItem | null>(null);
   const [activeProductSession, setActiveProductSession] = useState<SessionListItem | null>(null);
@@ -294,6 +296,20 @@ export default function AdminApp() {
     const onSyncEraImages = (images: Record<string, number>) => setEraImages(images);
     const onSyncBuffImages = (images: Record<string, number>) => setBuffImages(images);
     const onSyncPersonaImages = (images: Record<string, number>) => setPersonaImages(images);
+    const onSyncTagImages = (images: Record<string, number>) => setTagImages(images);
+
+    let cancelled = false;
+    fetch(adminApiUrl("/api/tag-images"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { versions?: Record<string, number> } | null) => {
+        const versions = data?.versions;
+        if (!cancelled && versions && Object.keys(versions).length > 0) {
+          setTagImages((prev) => ({ ...versions, ...prev }));
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
@@ -306,10 +322,12 @@ export default function AdminApp() {
     socket.on("syncEraImages", onSyncEraImages);
     socket.on("syncBuffImages", onSyncBuffImages);
     socket.on("syncPersonaImages", onSyncPersonaImages);
+    socket.on("syncTagImages", onSyncTagImages);
 
     if (socket.connected) onConnect();
 
     return () => {
+      cancelled = true;
       clearAuthTimeout();
       cancelLabTransition(false);
       socket.off("connect", onConnect);
@@ -323,6 +341,7 @@ export default function AdminApp() {
       socket.off("syncEraImages", onSyncEraImages);
       socket.off("syncBuffImages", onSyncBuffImages);
       socket.off("syncPersonaImages", onSyncPersonaImages);
+      socket.off("syncTagImages", onSyncTagImages);
     };
   }, [authenticate, clearAuthTimeout, cancelLabTransition]);
 
@@ -444,6 +463,7 @@ export default function AdminApp() {
           eraImages={eraImages}
           buffImages={buffImages}
           personaImages={personaImages}
+          tagImages={tagImages}
           onProjectImageVersion={(id, version) =>
             setProjectImages((prev) => ({ ...prev, [id]: version }))
           }
@@ -455,6 +475,9 @@ export default function AdminApp() {
           }
           onPersonaImageVersion={(slug, version) =>
             setPersonaImages((prev) => ({ ...prev, [slug]: version }))
+          }
+          onTagImageVersion={(tagId, version) =>
+            setTagImages((prev) => ({ ...prev, [tagId]: version }))
           }
           onBack={() => setAdminScreen("rooms")}
         />
