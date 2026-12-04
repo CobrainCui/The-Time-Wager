@@ -77,11 +77,15 @@ export const PlayerResourceStatusBar: React.FC<PlayerResourceStatusBarProps> = (
             disabled={coffee.disabled || coffee.loading || coffee.locked}
             className="btn btn-sm"
             style={{
-              background: "rgba(180,83,9,0.2)",
-              border: "1px solid rgba(180,83,9,0.4)",
-              color: wealth >= COFFEE_WEALTH_COST ? "#fcd34d" : "var(--color-text-muted)",
+              background: wealth >= COFFEE_WEALTH_COST ? "rgba(217,119,6,0.3)" : "rgba(255,255,255,0.06)",
+              border: wealth >= COFFEE_WEALTH_COST ? "1px solid rgba(251,191,36,0.65)" : "1px solid rgba(148,163,184,0.3)",
+              color: wealth >= COFFEE_WEALTH_COST ? "#fde68a" : "var(--color-text-secondary)",
             }}
-            title={`消耗${COFFEE_WEALTH_COST}财富换${COFFEE_ENERGY_GAIN}精力`}
+            title={
+              wealth >= COFFEE_WEALTH_COST
+                ? `消耗${COFFEE_WEALTH_COST}财富换${COFFEE_ENERGY_GAIN}精力`
+                : `财富不足（需要 ${COFFEE_WEALTH_COST}💰）`
+            }
           >
             ☕{" "}
             {coffee.loading

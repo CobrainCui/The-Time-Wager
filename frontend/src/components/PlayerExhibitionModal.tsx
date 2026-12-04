@@ -30,6 +30,8 @@ import {
 } from "./PlayerTagBadge";
 import { SessionReplayView } from "./replay/SessionReplayView";
 import type { SessionReplayReport } from "./replay/replayTypes";
+import { PasswordInput } from "./PasswordInput";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 export type ExhibitionTab = "exhibition" | "history" | "settings";
 
@@ -90,6 +92,15 @@ const PlayerExhibitionModalBody: React.FC<{
   const [confirmPassword, setConfirmPassword] = useState("");
   const [pwdSaving, setPwdSaving] = useState(false);
   const [pwdFeedback, setPwdFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -121,13 +132,14 @@ const PlayerExhibitionModalBody: React.FC<{
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (selectedTag) setSelectedTag(null);
+      if (logoutConfirmOpen) setLogoutConfirmOpen(false);
+      else if (selectedTag) setSelectedTag(null);
       else if (activeReplay) setActiveReplay(null);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedTag, activeReplay, onClose]);
+  }, [logoutConfirmOpen, selectedTag, activeReplay, onClose]);
 
   const handleToggleEquip = async (tagId: string) => {
     if (equipBusyId) return;
@@ -320,11 +332,11 @@ const PlayerExhibitionModalBody: React.FC<{
           {unlocked ? def.blurb : `解锁条件：${def.conditionSummary}`}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: "0.2rem" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: "0.25rem", gap: "0.45rem" }}>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ fontSize: "0.72rem", padding: "0.22rem 0.5rem" }}
+            className="btn btn-secondary btn-sm"
+            style={{ fontSize: "0.82rem", padding: "0.3rem 0.65rem" }}
             onClick={() =>
               setSelectedTag({
                 id: def.id,
@@ -333,20 +345,20 @@ const PlayerExhibitionModalBody: React.FC<{
               })
             }
           >
-            详情
+            查看详情
           </button>
           {unlocked ? (
             <button
               type="button"
               className={`btn btn-sm ${isEquipped ? "btn-primary" : "btn-ghost"}`}
-              style={{ fontSize: "0.72rem", padding: "0.24rem 0.6rem" }}
+              style={{ fontSize: "0.82rem", padding: "0.3rem 0.72rem" }}
               disabled={equipBusyId === def.id}
               onClick={() => void handleToggleEquip(def.id)}
             >
               {equipBusyId === def.id ? "保存中…" : isEquipped ? "★ 已佩戴招牌" : "设为招牌"}
             </button>
           ) : (
-            <span style={{ fontSize: "0.7rem", color: "rgba(148,163,184,0.65)" }}>🔒 待解锁</span>
+            <span style={{ fontSize: "0.8rem", color: "var(--color-text-muted)" }}>🔒 待解锁</span>
           )}
         </div>
       </div>
@@ -355,27 +367,27 @@ const PlayerExhibitionModalBody: React.FC<{
 
   return (
     <div
-      className="player-auth-backdrop"
+      className="modal-overlay player-auth-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="个人展馆"
       onClick={onClose}
     >
       <div
-        className="player-auth-modal player-history-modal"
+        className="modal-box player-auth-modal player-history-modal"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: "820px", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+        style={{ maxWidth: "840px", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
       >
         <div className="player-auth-head">
           <div className="player-auth-title-row">
-            <span className="player-auth-badge">个人展馆</span>
+            <span className="player-auth-badge">🏛️ 个人展馆</span>
             <h3>
               {account.nickname} <em>@{account.username}</em>
             </h3>
           </div>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="modal-close-btn"
             onClick={onClose}
             aria-label="关闭"
           >
@@ -391,14 +403,14 @@ const PlayerExhibitionModalBody: React.FC<{
             alignItems: "center",
             justifyContent: "space-between",
             gap: "0.75rem",
-            padding: "0.75rem 0.9rem",
-            borderRadius: "0.75rem",
+            padding: "0.85rem 1rem",
+            borderRadius: "0.85rem",
             background: "rgba(15, 23, 42, 0.65)",
-            border: "1px solid rgba(255, 255, 255, 0.08)",
-            marginBottom: "0.8rem",
+            border: "1px solid var(--color-border)",
+            marginBottom: "0.85rem",
           }}
         >
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem 1.25rem", fontSize: "0.8rem" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem 1.25rem", fontSize: "0.9rem", color: "var(--color-text-secondary)" }}>
             <span>
               对局数：<strong style={{ color: "#fff" }}>{stats?.totalGames ?? sessions.length}</strong>
             </span>
@@ -416,7 +428,7 @@ const PlayerExhibitionModalBody: React.FC<{
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.78rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.86rem" }}>
             <span style={{ color: "var(--color-text-muted)" }}>佩戴招牌：</span>
             {account.equippedTag ? (
               <PlayerTagBadge
@@ -427,13 +439,13 @@ const PlayerExhibitionModalBody: React.FC<{
                 title="点击卸下当前佩戴的招牌称号"
               />
             ) : (
-              <span style={{ color: "var(--color-text-muted)" }}>未佩戴（可在下方点「设为招牌」）</span>
+              <span style={{ color: "var(--color-text-secondary)" }}>未佩戴（解锁后可点「设为招牌」）</span>
             )}
           </div>
         </div>
 
         {/* 展馆三标签页 */}
-        <div className="player-auth-tabs" role="tablist" style={{ marginBottom: "0.85rem" }}>
+        <div className="player-auth-tabs player-auth-tabs--three" role="tablist" style={{ marginBottom: "0.9rem" }}>
           <button
             type="button"
             role="tab"
@@ -468,12 +480,17 @@ const PlayerExhibitionModalBody: React.FC<{
         <div style={{ flex: 1, overflowY: "auto", paddingRight: "0.2rem" }}>
           {activeTab === "exhibition" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem", paddingBottom: "0.5rem" }}>
+              {unlockedCount === 0 && (
+                <div className="player-auth-notice" style={{ marginBottom: 0 }}>
+                  ✨ 新账号刚起步！只要登录状态下打完第一局，系统就会自动为你颁发专属称号，解锁后可设为「招牌」在全房间展示。
+                </div>
+              )}
               <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "0.6rem" }}>
-                  <h4 style={{ margin: 0, fontSize: "0.95rem", color: "#93c5fd" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "0.65rem", flexWrap: "wrap", gap: "0.4rem" }}>
+                  <h4 style={{ margin: 0, fontSize: "1.02rem", color: "#93c5fd" }}>
                     认真策略称号（6 枚 · 方形荣耀徽章）
                   </h4>
-                  <span style={{ fontSize: "0.74rem", color: "var(--color-text-muted)" }}>
+                  <span style={{ fontSize: "0.82rem", color: "var(--color-text-muted)" }}>
                     单局按最高顺位至多颁发 1 枚
                   </span>
                 </div>
@@ -481,7 +498,7 @@ const PlayerExhibitionModalBody: React.FC<{
                   style={{
                     display: "grid",
                     gridTemplateColumns: "repeat(auto-fill, minmax(225px, 1fr))",
-                    gap: "0.65rem",
+                    gap: "0.7rem",
                   }}
                 >
                   {SERIOUS_TAGS.map(renderTagCard)}
@@ -489,11 +506,11 @@ const PlayerExhibitionModalBody: React.FC<{
               </div>
 
               <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "0.6rem" }}>
-                  <h4 style={{ margin: 0, fontSize: "0.95rem", color: "#f9a8d4" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "0.65rem", flexWrap: "wrap", gap: "0.4rem" }}>
+                  <h4 style={{ margin: 0, fontSize: "1.02rem", color: "#f9a8d4" }}>
                     娱乐整活称号（15 枚 · 圆角进化徽章）
                   </h4>
-                  <span style={{ fontSize: "0.74rem", color: "var(--color-text-muted)" }}>
+                  <span style={{ fontSize: "0.82rem", color: "var(--color-text-muted)" }}>
                     累计获颁 1 / 3 / 6 次升至一阶 / 二阶 / 三阶
                   </span>
                 </div>
@@ -501,7 +518,7 @@ const PlayerExhibitionModalBody: React.FC<{
                   style={{
                     display: "grid",
                     gridTemplateColumns: "repeat(auto-fill, minmax(225px, 1fr))",
-                    gap: "0.65rem",
+                    gap: "0.7rem",
                   }}
                 >
                   {FUN_TAGS.map(renderTagCard)}
@@ -516,8 +533,19 @@ const PlayerExhibitionModalBody: React.FC<{
                 <div className="player-history-empty">正在加载你参与过的场次…</div>
               ) : sessions.length === 0 ? (
                 <div className="player-history-empty">
-                  <p>你当前账号下还没有已归档的完整对局。</p>
-                  <span>登录后开局打完第 8 轮，系统会自动把每一局战绩和称号存入这里。</span>
+                  <p style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--color-text-primary)", marginBottom: "0.45rem" }}>
+                    你当前账号下还没有已归档的完整对局
+                  </p>
+                  <p style={{ color: "var(--color-text-secondary)", marginBottom: "1.2rem" }}>
+                    登录后开局打完第 8 轮，系统会自动把每一局战绩、复盘与称号存入这里。
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onClose}
+                  >
+                    回到大厅，开启第一局
+                  </button>
                 </div>
               ) : (
                 <ul className="player-history-list">
@@ -583,15 +611,17 @@ const PlayerExhibitionModalBody: React.FC<{
           )}
 
           {activeTab === "settings" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "1rem", paddingBottom: "0.5rem" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem", paddingBottom: "0.5rem" }}>
               <form className="player-auth-form" onSubmit={(e) => void handleSaveNickname(e)}>
-                <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#e2e8f0" }}>修改默认昵称</div>
+                <div style={{ fontSize: "0.96rem", fontWeight: 700, color: "#faf4e1" }}>修改默认昵称</div>
                 <label className="player-auth-field">
                   <span>新默认昵称</span>
                   <input
                     type="text"
+                    className="input"
                     value={nicknameInput}
                     maxLength={12}
+                    placeholder="1–12 个字"
                     onChange={(e) => setNicknameInput(e.target.value)}
                   />
                 </label>
@@ -600,64 +630,71 @@ const PlayerExhibitionModalBody: React.FC<{
                     {profileFeedback.text}
                   </div>
                 )}
-                <button type="submit" className="btn btn-primary btn-sm" disabled={profileSaving}>
+                <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: "flex-start" }} disabled={profileSaving}>
                   {profileSaving ? "保存中…" : "保存默认昵称"}
                 </button>
               </form>
 
+              <div className="player-auth-divider" />
+
               <form className="player-auth-form" onSubmit={(e) => void handleChangePassword(e)}>
-                <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#e2e8f0" }}>修改登录密码</div>
+                <div style={{ fontSize: "0.96rem", fontWeight: 700, color: "#faf4e1" }}>修改登录密码</div>
                 <label className="player-auth-field">
                   <span>当前密码</span>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={currentPassword}
                     autoComplete="current-password"
+                    placeholder="输入当前使用的密码"
                     onChange={(e) => setCurrentPassword(e.target.value)}
                   />
                 </label>
                 <label className="player-auth-field">
                   <span>新密码</span>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={newPassword}
                     autoComplete="new-password"
                     placeholder="至少 6 位"
                     onChange={(e) => setNewPassword(e.target.value)}
                   />
+                  {newPassword.length > 0 && newPassword.length < 6 && (
+                    <em className="player-field-hint player-field-hint--warn">
+                      还差 {6 - newPassword.length} 位（至少 6 位）
+                    </em>
+                  )}
                 </label>
                 <label className="player-auth-field">
                   <span>确认新密码</span>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={confirmPassword}
                     autoComplete="new-password"
+                    placeholder="再输入一遍新密码"
                     onChange={(e) => setConfirmPassword(e.target.value)}
                   />
+                  {confirmPassword.length > 0 && (
+                    <em className={`player-field-hint ${newPassword === confirmPassword ? "player-field-hint--ok" : "player-field-hint--warn"}`}>
+                      {newPassword === confirmPassword ? "✓ 两次新密码一致" : "两次输入的新密码不一致"}
+                    </em>
+                  )}
                 </label>
                 {pwdFeedback && (
                   <div className={pwdFeedback.type === "ok" ? "player-auth-success" : "player-auth-error"}>
                     {pwdFeedback.text}
                   </div>
                 )}
-                <button type="submit" className="btn btn-ghost btn-sm" disabled={pwdSaving}>
+                <button type="submit" className="btn btn-secondary btn-sm" style={{ alignSelf: "flex-start" }} disabled={pwdSaving}>
                   {pwdSaving ? "修改中…" : "确认修改密码"}
                 </button>
               </form>
 
               <div className="player-auth-divider" />
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontSize: "0.8rem", color: "var(--color-text-muted)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "0.86rem", color: "var(--color-text-secondary)" }}>
                   退出后可继续以游客身份游玩
                 </span>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    clearPlayerAuthToken();
-                    onLoggedOut();
-                    onClose();
-                  }}
+                  className="btn btn-danger btn-sm"
+                  onClick={() => setLogoutConfirmOpen(true)}
                 >
                   退出登录
                 </button>
@@ -674,6 +711,22 @@ const PlayerExhibitionModalBody: React.FC<{
         equipBusy={selectedTag ? equipBusyId === selectedTag.id : false}
         onToggleEquip={(tagId) => void handleToggleEquip(tagId)}
         onClose={() => setSelectedTag(null)}
+      />
+
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        title="确认退出登录吗？"
+        message="退出后将切回游客身份，想再次打开个人展馆或保存战绩需要重新登录。"
+        confirmText="确认退出"
+        cancelText="暂不退出"
+        danger
+        onConfirm={() => {
+          setLogoutConfirmOpen(false);
+          clearPlayerAuthToken();
+          onLoggedOut();
+          onClose();
+        }}
+        onCancel={() => setLogoutConfirmOpen(false)}
       />
     </div>
   );

@@ -9,6 +9,7 @@ import { clearGameSession, loadGameSession, saveReconnectToken } from "./gameSes
 import { fetchTagImageVersions, getPlayerAuthToken } from "./api/playerAuth";
 import { ConnectionGate } from "./components/ConnectionGate";
 import { useSocketConnection } from "./hooks/useSocketConnection";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 
 function tryRejoinFromSession() {
   const session = loadGameSession();
@@ -31,6 +32,7 @@ function App() {
   const [personaImages, setPersonaImages] = useState<Record<string, number>>({});
   const [tagImages, setTagImages] = useState<Record<string, number>>({});
   const [playerNotify, setPlayerNotify] = useState<{ seq: number; text: string } | null>(null);
+  const [systemNotice, setSystemNotice] = useState<{ title: string; message: string } | null>(null);
   const [deviceClaimWait, setDeviceClaimWait] = useState<{
     roomId: string;
     playerName: string;
@@ -64,17 +66,26 @@ function App() {
     };
     const onDeviceClaimCancelled = () => setDeviceClaimWait(null);
     const onDeviceClaimSuperseded = ({ message }: { message?: string }) => {
-      alert(message || "认领请求已失效，请重新加入");
+      setSystemNotice({
+        title: "认领请求已失效",
+        message: message || "认领请求已失效，请重新加入。",
+      });
       setDeviceClaimWait(null);
     };
     const onSessionReplaced = ({ message }: { message?: string }) => {
-      alert(message || "你的身份已在其他页面登录");
+      setSystemNotice({
+        title: "登录状态已转移",
+        message: message || "你的身份已在其他页面登录。",
+      });
       clearGameSession();
       setGame(null);
       setMyPlayerId("");
     };
     const onRoomDissolved = () => {
-      alert("⚠️ 房间已被管理员解散！");
+      setSystemNotice({
+        title: "房间已解散",
+        message: "⚠️ 房间已被管理员解散。",
+      });
       clearGameSession();
       setGame(null);
       setMyPlayerId("");
@@ -87,7 +98,10 @@ function App() {
       setPlayerNotify({ seq: Date.now(), text: String(msg || "操作失败，请重试") });
     };
     const onPlayerKicked = ({ message }: { message?: string }) => {
-      alert(message || "你已被移出房间");
+      setSystemNotice({
+        title: "已移出房间",
+        message: message || "你已被移出房间。",
+      });
       clearGameSession();
       setGame(null);
       setMyPlayerId("");
@@ -197,6 +211,15 @@ function App() {
       onRetry={retryConnect}
       variant="player"
     >
+      <ConfirmDialog
+        open={!!systemNotice}
+        title={systemNotice?.title ?? ""}
+        message={systemNotice?.message ?? ""}
+        confirmText="我知道了"
+        hideCancel
+        onConfirm={() => setSystemNotice(null)}
+        onCancel={() => setSystemNotice(null)}
+      />
       {deviceClaimWait ? (
         <>
           {notifyToast}

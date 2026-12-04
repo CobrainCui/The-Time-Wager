@@ -122,14 +122,14 @@ export const BuffInvestmentSplit: React.FC<Props> = ({
                 onClick={() => switchTab(t.id)}
                 className="btn btn-sm"
                 style={{
-                  border: "none",
+                  border: active ? "1px solid rgba(96,165,250,0.72)" : "1px solid transparent",
                   borderRadius: "9999px",
-                  padding: "0.4rem 1.1rem",
+                  padding: "0.48rem 1.25rem",
                   fontWeight: 700,
-                  fontSize: uiRem(0.9),
-                  background: active ? "rgba(59,130,246,0.25)" : "transparent",
-                  color: active ? "#93c5fd" : "var(--color-text-muted)",
-                  boxShadow: active ? "inset 0 0 0 1px rgba(96,165,250,0.45)" : "none",
+                  fontSize: uiRem(0.95),
+                  background: active ? "rgba(59,130,246,0.34)" : "rgba(255,255,255,0.06)",
+                  color: active ? "#eff6ff" : "var(--color-text-secondary)",
+                  boxShadow: active ? "0 2px 10px rgba(59,130,246,0.28)" : "none",
                 }}
               >
                 {t.label}

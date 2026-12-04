@@ -34,6 +34,8 @@ import {
   playerPendingTransferOutWealth,
 } from "../utils/availableWealth";
 import { ProjectDetailModal } from "../components/ProjectDetailModal";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { InlineToast, useInlineToast } from "../components/InlineToast";
 import type { ActiveProject } from "../types";
 
 function clampDraftToEnergy(
@@ -241,9 +243,9 @@ const StatusBar: React.FC<{
               disabled={coffeeLoading || !canAffordCoffee || coffeeLocked}
               className="btn btn-sm status-bar-coffee"
               style={{
-                background: "rgba(180,83,9,0.2)",
-                border: "1px solid rgba(180,83,9,0.4)",
-                color: canAffordCoffee ? "#fcd34d" : "var(--color-text-muted)",
+                background: canAffordCoffee ? "rgba(217,119,6,0.3)" : "rgba(255,255,255,0.06)",
+                border: canAffordCoffee ? "1px solid rgba(251,191,36,0.65)" : "1px solid rgba(148,163,184,0.3)",
+                color: canAffordCoffee ? "#fde68a" : "var(--color-text-secondary)",
               }}
               title={
                 coffeeLoading
@@ -293,6 +295,14 @@ export const Investment: React.FC<Props> = ({
   const [inferredCoffeeCups, setInferredCoffeeCups] = useState(0);
   const [unsubscribeOpen, setUnsubscribeOpen] = useState(false);
   const [detailProjectId, setDetailProjectId] = useState<number | null>(null);
+  const { toast, showToast, clearToast } = useInlineToast(4500);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    confirmText: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
   const detailReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const handleOpenDetail = useCallback((id: number, trigger?: HTMLElement) => {
@@ -500,7 +510,7 @@ export const Investment: React.FC<Props> = ({
     }
 
     if (remainingEnergy < 0) {
-      alert("精力分配超限！");
+      showToast("精力分配超限！请先调低部分项目的投入。", "warn");
       return;
     }
 
@@ -519,26 +529,30 @@ export const Investment: React.FC<Props> = ({
     }
 
     if (abandonWarnings.length > 0) {
-      if (
-        !window.confirm(
-          `确认提交？你对 ${abandonWarnings.join(", ")} 本轮投入不足 ${LONG_CONTINUE_MIN_ENERGY} 点，将视为放弃：累计每点返还 1 财富，并退出排名与时代加成。`
-        )
-      ) {
-        return;
-      }
-    } else {
-      if (
-        !window.confirm(
-          game.autoHostEnabled
-            ? `确认提交？锁定后倒计时结束前仍可解锁修改；全员锁定后约 4 秒自动进入结算。`
-            : `确认提交？锁定后倒计时结束前仍可解锁修改；本轮在倒计时结束后进入结算。`
-        )
-      ) {
-        return;
-      }
+      setConfirmModal({
+        title: "注意：将放弃长期项目",
+        message: `你对 ${abandonWarnings.join("、")} 本轮投入不足 ${LONG_CONTINUE_MIN_ENERGY} 点，提交后将视为放弃：累计每点返还 1 财富，并退出排名与时代加成。\n\n确认仍然提交吗？`,
+        confirmText: "确认放弃并提交",
+        danger: true,
+        onConfirm: () => {
+          setConfirmModal(null);
+          commitInvestment(payload);
+        },
+      });
+      return;
     }
 
-    commitInvestment(payload);
+    setConfirmModal({
+      title: "确认锁定并提交投资？",
+      message: game.autoHostEnabled
+        ? "锁定后倒计时结束前仍可解锁修改；全员锁定后约 4 秒自动进入结算。"
+        : "锁定后倒计时结束前仍可解锁修改；本轮在倒计时结束后进入结算。",
+      confirmText: "确认锁定提交",
+      onConfirm: () => {
+        setConfirmModal(null);
+        commitInvestment(payload);
+      },
+    });
   };
 
   useEffect(() => {
@@ -696,10 +710,10 @@ export const Investment: React.FC<Props> = ({
       coffeePendingRef.current = 0;
       coffeeAttemptSnapRef.current = null;
       setCoffeeLoading(false);
-      alert("购买未确认，请刷新页面重试。");
+      showToast("购买未确认，请检查网络或刷新页面重试。", "warn");
     }, 4_000);
     return () => window.clearTimeout(t);
-  }, [coffeeLoading]);
+  }, [coffeeLoading, showToast]);
 
   useEffect(() => {
     const onError = () => {
@@ -768,10 +782,20 @@ export const Investment: React.FC<Props> = ({
   return (
     <div className="investment-view" style={{ minHeight: "100dvh", background: "#070b14" }}>
       {coffeeSuccessToast ? (
-        <div className="player-notify-toast" role="status" aria-live="polite">
+        <div className="player-notify-toast player-notify-toast--success" role="status" aria-live="polite">
           {coffeeSuccessToast}
         </div>
       ) : null}
+      <InlineToast toast={toast} onClose={clearToast} />
+      <ConfirmDialog
+        open={!!confirmModal}
+        title={confirmModal?.title ?? ""}
+        message={confirmModal?.message ?? ""}
+        confirmText={confirmModal?.confirmText ?? "确认"}
+        danger={confirmModal?.danger}
+        onConfirm={() => confirmModal?.onConfirm()}
+        onCancel={() => setConfirmModal(null)}
+      />
       <CoffeeUnsubscribeModal
         open={unsubscribeOpen}
         maxPurchased={coffeePurchases}
@@ -1073,16 +1097,17 @@ export const Investment: React.FC<Props> = ({
               {canSelfUnlock && (
                 <button
                   type="button"
-                  className="btn btn-ghost btn-sm"
+                  className="btn btn-secondary btn-sm"
                   onClick={() => {
-                    if (
-                      !window.confirm(
-                        `解锁后可修改投资并重新提交，倒计时继续。\n${HELP_INVESTMENT_SELF_UNLOCK}\n确认解锁？`
-                      )
-                    ) {
-                      return;
-                    }
-                    socket.emit("unlockOwnInvestment");
+                    setConfirmModal({
+                      title: "确认解锁并修改投资吗？",
+                      message: `解锁后可修改投资并重新提交，倒计时将继续。\n${HELP_INVESTMENT_SELF_UNLOCK}`,
+                      confirmText: "确认解锁",
+                      onConfirm: () => {
+                        setConfirmModal(null);
+                        socket.emit("unlockOwnInvestment");
+                      },
+                    });
                   }}
                 >
                   解锁并修改

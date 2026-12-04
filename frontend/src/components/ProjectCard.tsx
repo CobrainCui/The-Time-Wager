@@ -182,6 +182,9 @@ export const ProjectCard: React.FC<{
         >
           {typeName}
         </div>
+        <span className="project-card-cover-hint" aria-hidden="true">
+          🔍 查看详情
+        </span>
         </button>
       ) : (
         <div className="project-card-cover" style={{ width: "100%", height: "160px", position: "relative", overflow: "hidden" }}>
@@ -446,10 +449,13 @@ export const ProjectCard: React.FC<{
               max={myInvest + remainingEnergy}
               value={myInvest}
               disabled={isDisabled}
+              aria-label={`${project.name} 精力分配滑块`}
               onChange={(e) => {
+                const max = myInvest + remainingEnergy;
                 let val = parseInt(e.target.value) || 0;
                 if (project.type === "long" && myLongStatus?.status === "active") {
                   val = snapLongContinueInput(val, myInvest);
+                  if (val > max) val = 0;
                 }
                 onChange(project.id, val);
               }}
@@ -461,35 +467,80 @@ export const ProjectCard: React.FC<{
                 opacity: isDisabled ? 0.4 : 1,
               }}
             />
-            <input
-              type="number"
-              min={0}
-              max={myInvest + remainingEnergy}
-              value={myInvest}
-              disabled={isDisabled}
-              onChange={(e) => {
-                const raw = parseInt(e.target.value, 10);
-                const max = myInvest + remainingEnergy;
-                let val = Math.min(Math.max(0, Number.isFinite(raw) ? raw : 0), max);
-                if (project.type === "long" && myLongStatus?.status === "active") {
-                  val = snapLongContinueInput(val, myInvest);
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
+              <button
+                type="button"
+                className="project-card-step-btn"
+                disabled={isDisabled || myInvest <= 0}
+                aria-label={`减少 ${project.name} 投入`}
+                onClick={() => {
+                  const max = myInvest + remainingEnergy;
+                  let val = Math.min(Math.max(0, myInvest - 1), max);
+                  if (project.type === "long" && myLongStatus?.status === "active") {
+                    val = snapLongContinueInput(val, myInvest);
+                    if (val > max) val = 0;
+                  }
+                  onChange(project.id, val);
+                }}
+              >
+                −
+              </button>
+              <input
+                type="number"
+                min={0}
+                max={myInvest + remainingEnergy}
+                value={myInvest}
+                disabled={isDisabled}
+                aria-label={`${project.name} 投入精力点数`}
+                onChange={(e) => {
+                  const raw = parseInt(e.target.value, 10);
+                  const max = myInvest + remainingEnergy;
+                  let val = Math.min(Math.max(0, Number.isFinite(raw) ? raw : 0), max);
+                  if (project.type === "long" && myLongStatus?.status === "active") {
+                    val = snapLongContinueInput(val, myInvest);
+                    if (val > max) val = 0;
+                  }
+                  onChange(project.id, val);
+                }}
+                style={{
+                  width: "3.4rem",
+                  background: "rgba(0,0,0,0.38)",
+                  border: `1px solid ${myInvest > 0 ? tc.border + "aa" : "rgba(212, 168, 78, 0.34)"}`,
+                  borderRadius: "0.5rem",
+                  padding: "0.375rem",
+                  textAlign: "center",
+                  fontFamily: "var(--font-mono)",
+                  fontSize: uiRem(1),
+                  fontWeight: 700,
+                  color: myInvest > 0 ? tc.text : "var(--color-text-secondary)",
+                  outline: "none",
+                }}
+              />
+              <button
+                type="button"
+                className="project-card-step-btn"
+                disabled={
+                  isDisabled ||
+                  remainingEnergy <= 0 ||
+                  (project.type === "long" &&
+                    myLongStatus?.status === "active" &&
+                    myInvest === 0 &&
+                    remainingEnergy < LONG_CONTINUE_MIN_ENERGY)
                 }
-                onChange(project.id, val);
-              }}
-              style={{
-                width: "3.5rem",
-                background: "rgba(0,0,0,0.3)",
-                border: `1px solid ${myInvest > 0 ? tc.border + "88" : "var(--color-border)"}`,
-                borderRadius: "0.5rem",
-                padding: "0.375rem",
-                textAlign: "center",
-                fontFamily: "var(--font-mono)",
-                fontSize: uiRem(1),
-                fontWeight: 700,
-                color: myInvest > 0 ? tc.text : "var(--color-text-muted)",
-                outline: "none",
-              }}
-            />
+                aria-label={`增加 ${project.name} 投入`}
+                onClick={() => {
+                  const max = myInvest + remainingEnergy;
+                  let val = Math.min(Math.max(0, myInvest + 1), max);
+                  if (project.type === "long" && myLongStatus?.status === "active") {
+                    val = snapLongContinueInput(val, myInvest);
+                    if (val > max) val = 0;
+                  }
+                  onChange(project.id, val);
+                }}
+              >
+                ＋
+              </button>
+            </div>
           </div>
         )}
       </div>

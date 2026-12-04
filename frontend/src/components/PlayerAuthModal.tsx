@@ -7,6 +7,7 @@ import {
   registerPlayer,
   updatePlayerNickname,
 } from "../api/playerAuth";
+import { PasswordInput } from "./PasswordInput";
 
 interface Props {
   open: boolean;
@@ -14,7 +15,7 @@ interface Props {
   initialTab?: "login" | "register";
   notice?: string | null;
   onClose: () => void;
-  onAuthenticated: (account: PlayerAccount) => void;
+  onAuthenticated: (account: PlayerAccount, mode?: "login" | "register") => void;
   onLoggedOut: () => void;
 }
 
@@ -29,6 +30,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
   const [tab, setTab] = useState<"login" | "register">(initialTab);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmRegisterPassword, setConfirmRegisterPassword] = useState("");
   const [nickname, setNickname] = useState("");
   const [editNickname, setEditNickname] = useState(account?.nickname ?? "");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -39,11 +41,16 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [onClose]);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -53,7 +60,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
     setBusy(true);
     try {
       const res = await loginPlayer({ username, password });
-      onAuthenticated(res.account);
+      onAuthenticated(res.account, "login");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败，请重试");
@@ -66,6 +73,14 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
+    if (password.length < 6) {
+      setError("密码至少需要 6 位");
+      return;
+    }
+    if (password !== confirmRegisterPassword) {
+      setError("两次输入的密码不一致，请核对后再试");
+      return;
+    }
     setBusy(true);
     try {
       const res = await registerPlayer({
@@ -73,7 +88,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
         password,
         nickname: nickname.trim() || username.trim().slice(0, 12),
       });
-      onAuthenticated(res.account);
+      onAuthenticated(res.account, "register");
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "注册失败，请重试");
@@ -127,9 +142,12 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
     onClose();
   };
 
+  const trimmedUsername = username.trim();
+
   return (
     <div
       className="modal-overlay"
+      style={{ zIndex: 1100 }}
       role="dialog"
       aria-modal="true"
       aria-label={account ? "账号设置" : "玩家登录与注册"}
@@ -141,11 +159,11 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
       >
         <button
           type="button"
-          className="player-auth-close"
+          className="modal-close-btn player-auth-close"
           onClick={onClose}
           aria-label="关闭"
         >
-          ×
+          ✕
         </button>
 
         {!account ? (
@@ -165,6 +183,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                 onClick={() => {
                   setTab("login");
                   setError(null);
+                  setConfirmRegisterPassword("");
                 }}
               >
                 登录
@@ -177,6 +196,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                 onClick={() => {
                   setTab("register");
                   setError(null);
+                  setConfirmRegisterPassword("");
                 }}
               >
                 注册新账号
@@ -199,9 +219,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                 </label>
                 <label className="player-auth-field">
                   <span>密码</span>
-                  <input
-                    type="password"
-                    className="input"
+                  <PasswordInput
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="至少 6 位密码"
@@ -228,6 +246,13 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                     autoComplete="username"
                     required
                   />
+                  {trimmedUsername.length > 0 && (
+                    <em className={`player-field-hint ${trimmedUsername.length >= 3 ? "player-field-hint--ok" : "player-field-hint--warn"}`}>
+                      {trimmedUsername.length >= 3
+                        ? `✓ 已输入 ${trimmedUsername.length}/16 位`
+                        : `还差 ${3 - trimmedUsername.length} 个字符（至少 3 位）`}
+                    </em>
+                  )}
                 </label>
                 <label className="player-auth-field">
                   <span>默认昵称（开局时可修改为临时昵称）</span>
@@ -242,9 +267,7 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                 </label>
                 <label className="player-auth-field">
                   <span>密码</span>
-                  <input
-                    type="password"
-                    className="input"
+                  <PasswordInput
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="至少 6 位"
@@ -252,6 +275,31 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
                     autoComplete="new-password"
                     required
                   />
+                  {password.length > 0 && (
+                    <em className={`player-field-hint ${password.length >= 6 ? "player-field-hint--ok" : "player-field-hint--warn"}`}>
+                      {password.length >= 6
+                        ? "✓ 密码长度已达标"
+                        : `还差 ${6 - password.length} 位（至少 6 位）`}
+                    </em>
+                  )}
+                </label>
+                <label className="player-auth-field">
+                  <span>确认密码</span>
+                  <PasswordInput
+                    value={confirmRegisterPassword}
+                    onChange={(e) => setConfirmRegisterPassword(e.target.value)}
+                    placeholder="再输入一遍密码"
+                    maxLength={64}
+                    autoComplete="new-password"
+                    required
+                  />
+                  {confirmRegisterPassword.length > 0 && (
+                    <em className={`player-field-hint ${password === confirmRegisterPassword ? "player-field-hint--ok" : "player-field-hint--warn"}`}>
+                      {password === confirmRegisterPassword
+                        ? "✓ 两次密码一致"
+                        : "两次输入的密码不一致"}
+                    </em>
+                  )}
                 </label>
                 <p className="player-auth-tip">
                   无需短信验证码，请妥善记住账号和密码；若不慎忘记，可联系管理员协助重置。
@@ -291,43 +339,40 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
             <hr style={{ border: "none", borderTop: "1px solid var(--color-border)", margin: "0.9rem 0" }} />
 
             <form className="player-auth-form" onSubmit={(e) => void handleChangePassword(e)}>
-              <div style={{ fontSize: "0.84rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
+              <div style={{ fontSize: "0.92rem", fontWeight: 700, color: "var(--color-text-primary)" }}>
                 修改密码
               </div>
               <label className="player-auth-field">
                 <span>原密码</span>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   maxLength={64}
+                  autoComplete="current-password"
                   required
                 />
               </label>
               <label className="player-auth-field">
                 <span>新密码（至少 6 位）</span>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   maxLength={64}
+                  autoComplete="new-password"
                   required
                 />
               </label>
               <label className="player-auth-field">
                 <span>确认新密码</span>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   maxLength={64}
+                  autoComplete="new-password"
                   required
                 />
               </label>
-              <button type="submit" className="btn btn-ghost btn-full" disabled={busy}>
+              <button type="submit" className="btn btn-secondary btn-full" disabled={busy}>
                 {busy ? "正在更新…" : "确认修改密码"}
               </button>
             </form>
@@ -337,8 +382,8 @@ const PlayerAuthModalBody: React.FC<Omit<Props, "open">> = ({
 
             <button
               type="button"
-              className="btn btn-ghost btn-full"
-              style={{ marginTop: "0.85rem", color: "#fca5a5" }}
+              className="btn btn-danger btn-full"
+              style={{ marginTop: "0.85rem" }}
               onClick={handleLogout}
             >
               退出登录（切回游客）

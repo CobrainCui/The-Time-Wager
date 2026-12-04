@@ -22,6 +22,7 @@ import {
 import type { PlayerSidebarPanelId } from "../config/playerHelpReference";
 import { BuffCardArt } from "../components/BuffCardArt";
 import { BuffRoundChips } from "../components/BuffRoundChips";
+import { InlineToast, useInlineToast } from "../components/InlineToast";
 import { formatBuffTargetPlayerOption } from "../utils/buffTargetPlayerLabel";
 
 interface Props {
@@ -59,6 +60,7 @@ export const BuffUsage: React.FC<Props> = ({
   const [targetProject, setTargetProject] = useState<number | undefined>(undefined);
   const [burnCardId, setBurnCardId] = useState("");
   const [lotteryVisibility, setLotteryVisibility] = useState<"public" | "private">("public");
+  const { toast, showToast, clearToast } = useInlineToast(3800);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     body: string;
@@ -165,26 +167,26 @@ export const BuffUsage: React.FC<Props> = ({
     const effectiveTargetPlayer =
       selectedCard === "buff_work_rest" ? targetPlayer || me.id : targetPlayer;
     if (selectedCard === "buff_force_buy") {
-      alert("强买强卖请在拍卖阶段对主持标出的当前卡使用");
+      showToast("强买强卖请在拍卖阶段对正在竞拍的当前卡使用", "warn");
       return;
     }
     if (
       (selectedCard === "buff_slack" || selectedCard === "buff_lighter" || selectedCard === "buff_work_rest") &&
       !effectiveTargetPlayer
     ) {
-      alert("请选择目标玩家");
+      showToast("请先选择目标玩家", "warn");
       return;
     }
     if (selectedCard === "buff_lighter" && targetPlayer === me.id) {
-      alert("打火机不能烧毁自己的卡");
+      showToast("打火机不能烧毁自己的卡", "warn");
       return;
     }
     if (selectedCard === "buff_short" && !targetProject) {
-      alert("请选择目标项目");
+      showToast("请先选择目标项目", "warn");
       return;
     }
     if (selectedCard === "buff_lighter" && !burnCardId) {
-      alert("请选择目标卡牌");
+      showToast("请先选择要烧毁的目标卡牌", "warn");
       return;
     }
     const inventoryIndex =
@@ -238,6 +240,7 @@ export const BuffUsage: React.FC<Props> = ({
         paddingBottom: "1.5rem",
       }}
     >
+      <InlineToast toast={toast} onClose={clearToast} />
       <div style={{ maxWidth: "1000px", margin: "0 auto" }}>
         <div style={{ textAlign: "center", marginBottom: "1.25rem" }}>
           <h1

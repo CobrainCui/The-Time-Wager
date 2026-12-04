@@ -7,6 +7,8 @@ import { FeedbackWall } from "../components/feedback/FeedbackWall";
 import { PlayerAuthModal } from "../components/PlayerAuthModal";
 import { PlayerExhibitionModal, type ExhibitionTab } from "../components/PlayerExhibitionModal";
 import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { InlineToast, useInlineToast } from "../components/InlineToast";
 import {
   clearPlayerAuthToken,
   fetchCurrentPlayer,
@@ -66,6 +68,8 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exhibitionTab, setExhibitionTab] = useState<ExhibitionTab>("exhibition");
   const [hasStoredSession, setHasStoredSession] = useState(() => Boolean(stored));
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const { toast, showToast, clearToast } = useInlineToast(3800);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,8 +201,14 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const handleOpenHistory = () => openExhibition("exhibition");
 
   const handleQuickLogout = () => {
+    setLogoutConfirmOpen(true);
+  };
+
+  const confirmQuickLogout = () => {
+    setLogoutConfirmOpen(false);
     clearPlayerAuthToken();
     setAccount(null);
+    showToast("已退出登录，当前为游客模式", "info");
   };
 
   return (
@@ -279,7 +289,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
                     </button>
                     <button
                       type="button"
-                      className="lobby-account-btn"
+                      className="lobby-account-btn lobby-account-btn--logout"
                       onClick={handleQuickLogout}
                     >
                       退出
@@ -357,7 +367,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") joinExisting();
                 }}
-                placeholder="房间号"
+                placeholder="输入房间号"
                 aria-label="房间号"
                 maxLength={6}
                 autoCapitalize="characters"
@@ -365,13 +375,27 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
               />
               <button
                 type="button"
-                className="btn lobby-join-btn"
+                className="btn btn-secondary lobby-join-btn"
                 onClick={joinExisting}
                 disabled={!cleanName || !roomId || busy !== null}
+                title={
+                  !cleanName
+                    ? "请先在上方填写昵称"
+                    : !roomId
+                      ? "请输入 4–6 位房间号"
+                      : "加入该房间"
+                }
               >
-                加入
+                加入房间
               </button>
             </div>
+            {(!cleanName || !normalizeRoomCode(roomId)) && (
+              <p className="lobby-join-hint">
+                {!cleanName
+                  ? "💡 请先在上方输入你的昵称，即可开局或加入房间"
+                  : "输入朋友发来的房间号后，即可点击右侧「加入房间」"}
+              </p>
+            )}
 
             {error && (
               <p className="lobby-error" role="alert">
@@ -415,9 +439,15 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
           setAuthModalOpen(false);
           setOpenHistoryAfterAuth(false);
         }}
-        onAuthenticated={(acc) => {
+        onAuthenticated={(acc, mode) => {
           setAccount(acc);
           setName(acc.nickname);
+          showToast(
+            mode === "register"
+              ? `🎉 注册成功！欢迎你，${acc.nickname}`
+              : `👋 欢迎回来，${acc.nickname}`,
+            "success"
+          );
           if (openHistoryAfterAuth) {
             setOpenHistoryAfterAuth(false);
             setHistoryOpen(true);
@@ -439,6 +469,17 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
         onLoggedOut={() => setAccount(null)}
         onClose={() => setHistoryOpen(false)}
       />
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        title="确认退出登录吗？"
+        message="退出后将切回游客模式，再次打开个人展馆或记录个人战绩需要重新登录。"
+        confirmText="确认退出"
+        cancelText="暂不退出"
+        danger
+        onConfirm={confirmQuickLogout}
+        onCancel={() => setLogoutConfirmOpen(false)}
+      />
+      <InlineToast toast={toast} onClose={clearToast} />
     </>
   );
 };

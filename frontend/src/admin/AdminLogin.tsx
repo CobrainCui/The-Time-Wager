@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { uiRem } from "../utils/typography";
+import { PasswordInput } from "../components/PasswordInput";
 
 interface Props {
   onSubmit: (token: string) => void;
@@ -53,16 +54,16 @@ export const AdminLogin: React.FC<Props> = ({ onSubmit, error, pending }) => {
           >
             管理密钥
           </label>
-          <input
-            type="password"
-            className="input input-mono"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="ADMIN_TOKEN"
-            autoComplete="current-password"
-            disabled={pending}
-            style={{ marginBottom: "1rem" }}
-          />
+          <div style={{ marginBottom: "1rem" }}>
+            <PasswordInput
+              className="input input-mono"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="ADMIN_TOKEN"
+              autoComplete="current-password"
+              disabled={pending}
+            />
+          </div>
           {error && (
             <p style={{ color: "#f87171", fontSize: uiRem(0.85), marginBottom: "1rem" }}>{error}</p>
           )}

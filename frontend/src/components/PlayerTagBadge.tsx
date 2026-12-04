@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   TAG_BY_ID,
   computeFunTagTier,
@@ -182,6 +182,23 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
   onToggleEquip,
   onClose,
 }) => {
+  useEffect(() => {
+    if (!selection) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [selection, onClose]);
+
   if (!selection) return null;
   const def = TAG_BY_ID[selection.id];
   if (!def) return null;
@@ -200,7 +217,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
 
   return (
     <div
-      className="player-auth-backdrop"
+      className="modal-overlay player-auth-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={`称号详情：${displayName}`}
@@ -208,16 +225,16 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
       style={{ zIndex: 1350 }}
     >
       <div
-        className="player-auth-modal"
+        className="modal-box player-auth-modal"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: "440px" }}
+        style={{ maxWidth: "460px" }}
       >
         <div className="player-auth-head">
           <div className="player-auth-title-row">
             <span
               style={{
-                fontSize: "0.74rem",
-                padding: "0.14rem 0.5rem",
+                fontSize: "0.82rem",
+                padding: "0.18rem 0.58rem",
                 borderRadius: def.category === "serious" ? "5px" : "999px",
                 background: `${def.color}24`,
                 color: def.color,
@@ -228,14 +245,14 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
               {def.category === "serious" ? "认真策略称号" : "娱乐整活称号"}
             </span>
             {selection.ownerName && (
-              <span style={{ fontSize: "0.78rem", color: "var(--color-text-muted)" }}>
+              <span style={{ fontSize: "0.86rem", color: "var(--color-text-secondary)" }}>
                 · {selection.ownerName}
               </span>
             )}
           </div>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="modal-close-btn"
             onClick={onClose}
             aria-label="关闭称号详情"
           >
@@ -341,24 +358,24 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
             </div>
           )}
 
-          <div style={{ fontSize: "0.78rem", color: "var(--color-text-muted)", lineHeight: 1.5 }}>
+          <div style={{ fontSize: "0.86rem", color: "var(--color-text-secondary)", lineHeight: 1.55 }}>
             <strong>达成条件：</strong>
             {def.conditionSummary}
           </div>
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.55rem", marginTop: "1rem" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.55rem", marginTop: "1.1rem" }}>
           {onToggleEquip && count > 0 && (
             <button
               type="button"
-              className={`btn btn-sm ${isEquipped ? "btn-ghost" : "btn-primary"}`}
+              className={`btn btn-sm ${isEquipped ? "btn-secondary" : "btn-primary"}`}
               disabled={equipBusy}
               onClick={() => onToggleEquip(def.id)}
             >
               {equipBusy ? "保存中…" : isEquipped ? "卸下招牌佩戴" : "设为招牌佩戴"}
             </button>
           )}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
             关闭
           </button>
         </div>

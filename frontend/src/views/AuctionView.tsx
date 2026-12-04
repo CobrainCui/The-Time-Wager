@@ -9,6 +9,8 @@ import { GavelIcon } from "../components/icons/GavelIcon";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { socket } from "../socket";
 import { AutoHostCountdown } from "../components/AutoHostCountdown";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { InlineToast, useInlineToast } from "../components/InlineToast";
 import {
   formatWealthHoldNote,
   playerAvailableWealth,
@@ -81,6 +83,8 @@ export const AuctionView: React.FC<Props> = ({
 
   const [amountText, setAmountText] = useState("");
   const [sending, setSending] = useState(false);
+  const [forceBuyConfirmOpen, setForceBuyConfirmOpen] = useState(false);
+  const { toast, showToast, clearToast } = useInlineToast(3500);
   const lastAutoMinRef = useRef<number | null>(null);
   const focusIdRef = useRef(focusId);
 
@@ -158,7 +162,7 @@ export const AuctionView: React.FC<Props> = ({
 
   const placeBid = (value: number) => {
     if (submitBlockReason) {
-      window.alert(submitBlockReason);
+      showToast(submitBlockReason, "warn");
       return;
     }
     if (!focusId || sending) return;
@@ -203,6 +207,22 @@ export const AuctionView: React.FC<Props> = ({
       className={compact ? "auction-page auction-page--embedded" : "auction-page"}
       style={pageStyle}
     >
+      <InlineToast toast={toast} onClose={clearToast} />
+      <ConfirmDialog
+        open={forceBuyConfirmOpen}
+        title="确认发动【强买强卖】？"
+        message={`使用强买强卖，免费拿走【${focusDef?.name || focusId || ""}】？每张限一次。`}
+        confirmText="免费拿走这张"
+        onConfirm={() => {
+          setForceBuyConfirmOpen(false);
+          if (onUseForceBuy) {
+            onUseForceBuy();
+            return;
+          }
+          socket.emit("useBuffCard", { cardId: "buff_force_buy" });
+        }}
+        onCancel={() => setForceBuyConfirmOpen(false)}
+      />
       <div style={{ maxWidth: showResultsRail ? "1280px" : "1120px", margin: "0 auto" }}>
         {!compact && (
           <div style={{ textAlign: "center", marginBottom: "1.75rem" }}>
@@ -384,19 +404,7 @@ export const AuctionView: React.FC<Props> = ({
                   disabled={forceBuyUsed || forceBuyTargetsSelf}
                   onClick={() => {
                     if (forceBuyUsed || forceBuyTargetsSelf) return;
-                    const name = focusDef?.name || focusId;
-                    if (
-                      !window.confirm(
-                        `使用强买强卖，免费拿走【${name}】？每张限一次。`
-                      )
-                    ) {
-                      return;
-                    }
-                    if (onUseForceBuy) {
-                      onUseForceBuy();
-                      return;
-                    }
-                    socket.emit("useBuffCard", { cardId: "buff_force_buy" });
+                    setForceBuyConfirmOpen(true);
                   }}
                 >
                   {forceBuyUsed
