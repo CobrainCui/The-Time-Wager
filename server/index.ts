@@ -1180,8 +1180,12 @@ setInterval(() => {
         : game.phase === "ROOM_WAITING"
           ? EMPTY_ROOM_TTL_MS
           : 6 * 60 * 60_000;
-    const created = game.roomCreatedAt ?? 0;
-    if (now - created > ttl) {
+    const lastActive = Math.max(
+      game.roomCreatedAt ?? 0,
+      game.lastActivityAt ?? 0,
+      game.gamePausedAt ?? 0
+    );
+    if (now - lastActive > ttl) {
       delete rooms[rid];
       forgetAiRoom(rid);
       resetAutoHostState(rid);

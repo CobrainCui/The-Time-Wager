@@ -20,6 +20,12 @@ import {
 } from "../state/gameActions.js";
 import { tryAdvancePhase } from "../state/phaseController.js";
 import {
+  PAUSABLE_PHASES,
+  canPlayerControlPause,
+  pauseGameByPlayer,
+  resumeGameByPlayer,
+} from "../state/gamePause.js";
+import {
   clearActionDeadline,
   formatActionDeadlineClock,
   startInvestmentDeadline,
@@ -408,6 +414,12 @@ function rejectStaleClient(socket: Socket): boolean {
   return true;
 }
 
+function rejectIfGamePaused(socket: Socket, game: GameState): boolean {
+  if (typeof game.gamePausedAt !== "number") return false;
+  socket.emit("error", "对局已暂停，请先点击「继续对局」");
+  return true;
+}
+
 export function registerSocketHandlers(io: Server, socket: Socket) {
   console.log(`🔌 Socket connected: ${socket.id}`);
   markClientBuildFromHandshake(socket);
@@ -421,7 +433,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
 
 
   // 1. 加入房间
-  socket.on("joinGame", ({ roomId, name, reconnectToken, playerAuthToken }: { roomId: string, name: string, reconnectToken?: string, playerAuthToken?: string }) => {
+  socket.on("joinGame", ({ roomId, name, reconnectToken, playerAuthToken, autoResume }: { roomId: string, name: string, reconnectToken?: string, playerAuthToken?: string, autoResume?: boolean }) => {
     if (rejectStaleClient(socket)) return;
     if (!allow(`join:${socket.id}`, 10, 60_000)) {
       socket.emit("error", "加入过于频繁，请稍后再试");
@@ -638,11 +650,64 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       }
       reconcileAiSeats(game);
     }
+    game.lastActivityAt = Date.now();
+    let autoResumed = false;
+    if (autoResume === true && typeof game.gamePausedAt === "number") {
+      const humanCount = game.players.filter((p) => !isAiPlayer(p)).length;
+      if (humanCount <= 1 && canPlayerControlPause(game, player)) {
+        const res = resumeGameByPlayer(game, player);
+        if (res.ok) {
+          autoResumed = true;
+          tryAdvancePhase(game);
+        }
+      }
+    }
     emitPlayerJoinSideEffects(socket, game, player);
+    if (autoResumed) {
+      socket.emit("playerNotify", {
+        type: "system_host",
+        message: "▶️ 已自动恢复上次对局",
+      });
+    }
     armAutoHostStart(game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
+    if (autoResumed && AI_BOT_ENABLED) {
+      void handleAIPhase(game, io);
+    }
   });
+
+  /** 首页/对局大厅查询本机缓存的对局是否仍可继续（含是否处于暂停状态） */
+  socket.on(
+    "checkSessionStatus",
+    ({ roomId, playerName }: { roomId?: string; playerName?: string } = {}) => {
+      if (!allow(`session-status:${socket.id}`, 30, 60_000)) return;
+      const cleanRoom = String(roomId ?? "").trim().slice(0, MAX_ROOM_ID_LENGTH);
+      const cleanName = String(playerName ?? "").trim().slice(0, MAX_PLAYER_NAME_LENGTH);
+      const game = cleanRoom ? rooms[cleanRoom] : undefined;
+      const player =
+        game && cleanName
+          ? game.players.find((p) => !isAiPlayer(p) && p.name === cleanName)
+          : undefined;
+      const exists = Boolean(game && player);
+      const canResume = Boolean(exists && game && game.phase !== "GAME_OVER");
+      const humans = game ? game.players.filter((p) => !isAiPlayer(p)) : [];
+      socket.emit("sessionStatus", {
+        roomId: cleanRoom,
+        playerName: cleanName,
+        exists,
+        canResume,
+        phase: game?.phase ?? null,
+        paused: typeof game?.gamePausedAt === "number",
+        pausedByName: game?.gamePausedByName ?? null,
+        currentEra: game?.currentEra ?? null,
+        roundInEra: game?.roundInEra ?? null,
+        globalRound: game?.globalRound ?? null,
+        humanCount: humans.length,
+        onlineHumanCount: humans.filter((p) => p.connected).length,
+      });
+    }
+  );
 
   /** 房主（或任意玩家）新建房间前先要一个未占用的房号 */
   socket.on("requestRoomCode", () => {
@@ -691,6 +756,110 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     armAutoHostStart(game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
+  });
+
+  /** 暂存对局并返回首页：保留 reconnectToken 以便下次点「继续上次对局」无缝重连 */
+  socket.on("suspendToLobby", ({ pauseIfActive }: { pauseIfActive?: boolean } = {}) => {
+    const roomId = getRoomId(socket);
+    if (!roomId || !rooms[roomId]) {
+      leaveAllGameRooms(socket);
+      socket.emit("suspendedToLobby");
+      return;
+    }
+    const game = rooms[roomId];
+    const player = game.players.find((p) => p.socketId === socket.id);
+    if (player) {
+      if (
+        pauseIfActive &&
+        game.gamePausedAt == null &&
+        PAUSABLE_PHASES.has(game.phase) &&
+        canPlayerControlPause(game, player)
+      ) {
+        pauseGameByPlayer(game, player);
+      }
+      player.connected = false;
+      player.socketId = undefined;
+      game.lastActivityAt = Date.now();
+      appendSessionEvent(
+        game,
+        "presence",
+        presencePayload(game, "suspend_to_lobby", player.id),
+        player.id
+      );
+    }
+    leaveAllGameRooms(socket);
+    socket.emit("suspendedToLobby");
+    broadcastUpdate(io, game);
+    broadcastRoomList(io);
+  });
+
+  /** 玩家主动暂停对局（单人或房主；房主掉线时在场真人也可操作） */
+  socket.on("playerPauseGame", () => {
+    if (rejectStaleClient(socket)) return;
+    const roomId = getRoomId(socket);
+    const game = roomId ? rooms[roomId] : undefined;
+    if (!game) return;
+    const player = game.players.find((p) => p.socketId === socket.id);
+    if (!player) return;
+    const result = pauseGameByPlayer(game, player);
+    if (!result.ok) {
+      socket.emit("error", result.message);
+      return;
+    }
+    appendSessionEvent(
+      game,
+      "game_pause",
+      {
+        action: "pause",
+        phase: game.phase,
+        globalRound: game.globalRound,
+        currentEra: game.currentEra,
+        roundInEra: game.roundInEra,
+      },
+      player.id
+    );
+    broadcastUpdate(io, game);
+    io.to(game.roomId).emit("playerNotify", {
+      type: "system_host",
+      message: `⏸ ${player.name} 暂停了对局`,
+    });
+  });
+
+  /** 玩家恢复已暂停的对局 */
+  socket.on("playerResumeGame", () => {
+    if (rejectStaleClient(socket)) return;
+    const roomId = getRoomId(socket);
+    const game = roomId ? rooms[roomId] : undefined;
+    if (!game) return;
+    const player = game.players.find((p) => p.socketId === socket.id);
+    if (!player) return;
+    const result = resumeGameByPlayer(game, player);
+    if (!result.ok) {
+      socket.emit("error", result.message);
+      return;
+    }
+    appendSessionEvent(
+      game,
+      "game_pause",
+      {
+        action: "resume",
+        pausedDeltaMs: result.pausedDeltaMs,
+        phase: game.phase,
+        globalRound: game.globalRound,
+        currentEra: game.currentEra,
+        roundInEra: game.roundInEra,
+      },
+      player.id
+    );
+    tryAdvancePhase(game);
+    broadcastUpdate(io, game);
+    io.to(game.roomId).emit("playerNotify", {
+      type: "system_host",
+      message: `▶️ ${player.name} 恢复了对局`,
+    });
+    if (AI_BOT_ENABLED) {
+      void handleAIPhase(game, io);
+    }
   });
 
   /** 已入房但未收到状态时拉取全量（与 joinGame 后 gameUpdate 一致） */
@@ -1569,6 +1738,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       return;
     }
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const player = game.players.find((p) => p.socketId === socket.id);
     if (!player) {
       socket.emit("error", "身份未绑定，无法出价（请刷新后重新进入）");
@@ -2332,6 +2502,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     if (game.phase === "ROOM_WAITING") return;
     // 只有「时代介绍 / 结算」靠 ready 推进；投资阶段的 ready 由提交投资触发，
     // 不能允许客户端直接把自己标成已提交却不落投资。
@@ -2369,6 +2540,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     if (game.phase !== "INVESTMENT") return;
     const player = game.players.find(p => p.socketId === socket.id);
     if (!player || player.ready) return;
@@ -2387,6 +2559,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const player = game.players.find((p) => p.socketId === socket.id);
     if (!player) return;
 
@@ -2415,6 +2588,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     if (game.phase === "ROOM_WAITING" || game.phase === "ERA_INTRO" || game.phase === "TUTORIAL") {
       socket.emit("error", "当前阶段无法发送私信或转账");
       return;
@@ -2721,6 +2895,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const tx = game.transactions.find(t => t.id === txId);
     const player = game.players.find(p => p.socketId === socket.id);
     if (!tx || !player) return;
@@ -2801,6 +2976,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const player = game.players.find(p => p.socketId === socket.id);
     if (!player) return;
     if (game.phase !== "BUFF_USAGE" && game.phase !== "INVESTMENT") {
@@ -2828,6 +3004,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const player = game.players.find((p) => p.socketId === socket.id);
     if (!player) return;
     if (game.phase !== "BUFF_USAGE" && game.phase !== "INVESTMENT") {
@@ -2856,6 +3033,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
     const player = game.players.find(p => p.socketId === socket.id);
     if (!player) return;
 
@@ -3009,6 +3187,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     if (!roomId || !rooms[roomId]) return;
     const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
 
     if (game.phase !== "COMMUNITY_NAMING") {
       socket.emit("error", "当前阶段不能为社区命名");

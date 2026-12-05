@@ -3,42 +3,31 @@ import { uiRem } from "../utils/typography";
 import { GameState, Player } from "../types";
 import { socket } from "../socket";
 import { isAiPlayer } from "../utils/isAiPlayer";
-import { FATE_SKETCH_PERSONA_COLORS } from "../config/personaConfig";
 import {
-  Chart as ChartJS, RadialLinearScale, PointElement, LineElement, BarElement,
-  Filler, Tooltip, Legend, CategoryScale, LinearScale, Title
+  Chart as ChartJS,
+  RadialLinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  Filler,
+  Tooltip,
+  Legend,
+  CategoryScale,
+  LinearScale,
+  Title,
 } from "chart.js";
 import { Radar, Line, Bar } from "react-chartjs-2";
-import {
-  buildPdfProjectParticipationChart,
-  buildPdfUnfinishedProjects,
-  PDF_LINE_CHART_ID,
-  PDF_PROJECT_BAR_CHART_ID,
-  PDF_RADAR_CHART_ID,
-} from "../utils/gameOverPdf";
+import { buildPdfProjectParticipationChart } from "../utils/gameOverPdf";
 import { CommunityLeaderboard } from "../components/CommunityLeaderboard";
 import {
-  PDF_LINE_CAPTURE,
-  PDF_PROJECT_BAR_CAPTURE,
-  PDF_RADAR_CAPTURE,
-} from "../utils/pdfLayout";
-import {
-  buildPdfChartOptions,
-  buildPdfLineChartData,
-  buildPdfLineChartOptions,
   buildPdfProjectBarChartData,
-  buildPdfProjectBarChartOptions,
-  buildPdfRadarChartData,
-  resolveFateSketchAccent,
+  PDF_PROJECT_BAR_COLORS,
 } from "../utils/playerManualPdfCharts";
 import { normalizePersonaScores } from "../utils/personaReport";
 import {
   buildGameOverRadarDataset,
   PersonaBehaviorProfile,
-  PersonaPrimaryHero,
-  PersonaSecondaryHints,
 } from "../components/PersonaReportSections";
-import { PersonaTypeModal } from "../components/PersonaTypeModal";
 import {
   PlayerTagBadge,
   TagDetailModal,
@@ -53,22 +42,33 @@ import {
   type FeedbackItem,
 } from "../api/feedback";
 
-ChartJS.register(RadialLinearScale, PointElement, LineElement, BarElement, Filler, Tooltip, Legend, CategoryScale, LinearScale, Title);
+ChartJS.register(
+  RadialLinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  Filler,
+  Tooltip,
+  Legend,
+  CategoryScale,
+  LinearScale,
+  Title
+);
+
+/** 玩家端统一使用平台琥珀金图表色（人格判定与 PDF 导出暂对玩家端隐藏） */
+const REPORT_ACCENT = "#e5b85c";
 
 interface Props {
   game: GameState;
   me?: Player;
+  /** 保留入参以兼容上层调用（当前对玩家端隐藏人格立绘） */
   personaImages?: Record<string, number>;
   tagImages?: Record<string, number>;
-  /** 主持嵌入：只展示公开排行，不展示个人人格块 */
+  /** 主持嵌入：只展示公开排行，不展示个人统计块 */
   embed?: boolean;
 }
 
-export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagImages = {}, embed = false }) => {
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
-  const [pdfProgress, setPdfProgress] = useState<string | null>(null);
-  const [pdfFeedback, setPdfFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-  const [personaModalName, setPersonaModalName] = useState<string | null>(null);
+export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = false }) => {
   const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackMode, setFeedbackMode] = useState<"list" | "write">("list");
@@ -96,7 +96,6 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
     modeLabel,
     humanCount,
     aiCount,
-    ...(myResult?.primaryPersona ? { personaName: myResult.primaryPersona } : {}),
   };
   const sessionKey = `${game.roomId}_${game.communityName ?? ""}_${totalWealth}`;
   const ownedSessionReview = getOwnedReviewForSession(sessionKey);
@@ -128,16 +127,13 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
     }
     setFeedbackOpen(true);
   };
-  const personaColor = me ? resolveFateSketchAccent(me) : "#60a5fa";
-  const normalizedScores = myResult
-    ? normalizePersonaScores(myResult.scores)
-    : null;
 
+  const normalizedScores = myResult ? normalizePersonaScores(myResult.scores) : null;
   const wealthHistory = me?.wealthHistory?.length ? me.wealthHistory : [me?.wealth ?? 0];
 
   const radarData =
     me && normalizedScores
-      ? buildGameOverRadarDataset(normalizedScores, personaColor)
+      ? buildGameOverRadarDataset(normalizedScores, REPORT_ACCENT)
       : null;
 
   const lineData = {
@@ -146,63 +142,36 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
       {
         label: "财富曲线",
         data: wealthHistory,
-        borderColor: personaColor,
-        backgroundColor: `${personaColor}1a`,
+        borderColor: REPORT_ACCENT,
+        backgroundColor: "rgba(229, 184, 92, 0.14)",
         borderWidth: 3,
-        pointRadius: 0,
-        tension: 0.4,
+        pointRadius: 2,
+        pointBackgroundColor: REPORT_ACCENT,
+        tension: 0.35,
         fill: true,
       },
     ],
   };
 
-  const pdfRadarData = me ? buildPdfRadarChartData(me) : null;
-  const pdfLineData = me ? buildPdfLineChartData(me) : null;
-  const pdfProjectParticipation = me
-    ? buildPdfProjectParticipationChart(game, me)
+  const projectParticipation = me ? buildPdfProjectParticipationChart(game, me) : null;
+  const projectBarData = projectParticipation
+    ? buildPdfProjectBarChartData(projectParticipation)
     : null;
-  const pdfProjectBarData = pdfProjectParticipation
-    ? buildPdfProjectBarChartData(pdfProjectParticipation)
-    : null;
+  const barMaxCount = projectParticipation
+    ? Math.max(
+        projectParticipation.unfinished.length,
+        projectParticipation.completed.length,
+        projectParticipation.exploded.length,
+        1
+      )
+    : 1;
+  const barStepSize = barMaxCount <= 4 ? 1 : barMaxCount <= 8 ? 2 : Math.ceil(barMaxCount / 4);
 
   const rankBadge = (i: number) => {
     if (i === 0) return { bg: "#f59e0b", color: "#000", text: "🥇" };
     if (i === 1) return { bg: "#94a3b8", color: "#000", text: "🥈" };
     if (i === 2) return { bg: "#cd7c32", color: "#fff", text: "🥉" };
     return { bg: "#1f2937", color: "#6b7280", text: `${i + 1}` };
-  };
-
-  const handleExportPdf = async () => {
-    if (!me || !myResult || isGeneratingPdf) return;
-    setPdfFeedback(null);
-    setPdfProgress("正在准备 PDF…");
-    setIsGeneratingPdf(true);
-    try {
-      const { generateCollectionManual } = await import("../utils/pdfGenerator");
-      const result = await generateCollectionManual({
-        playerName: me.name,
-        persona: myResult.primaryPersona,
-        remainingEnergy: me.energy,
-        unfinishedProjects: buildPdfUnfinishedProjects(game, me),
-        projectParticipationChart: buildPdfProjectParticipationChart(game, me),
-        radarChartElementId: PDF_RADAR_CHART_ID,
-        lineChartElementId: PDF_LINE_CHART_ID,
-        projectBarChartElementId: PDF_PROJECT_BAR_CHART_ID,
-        onProgress: setPdfProgress,
-      });
-      if (result.ok) {
-        const warn =
-          result.warnings?.length ? `（${result.warnings.join("；")}）` : "";
-        setPdfFeedback({ type: "ok", text: `已下载：${result.fileName}${warn}` });
-      } else {
-        setPdfFeedback({ type: "err", text: result.message });
-      }
-    } catch {
-      setPdfFeedback({ type: "err", text: "生成 PDF 失败，请稍后重试" });
-    } finally {
-      setIsGeneratingPdf(false);
-      setPdfProgress(null);
-    }
   };
 
   return (
@@ -270,9 +239,6 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
           {sortedPlayers.map((p, i) => {
             const badge = rankBadge(i);
             const isMe = p.id === me?.id;
-            const pColor = p.analysisResult
-              ? (FATE_SKETCH_PERSONA_COLORS[p.analysisResult.primaryPersona] || "#60a5fa")
-              : "#60a5fa";
             return (
               <div
                 key={p.id}
@@ -299,11 +265,6 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
                       AI
                     </span>
                   )}
-                  {p.analysisResult && (
-                    <span style={{ fontSize: uiRem(0.68), fontWeight: 700, padding: "0.2rem 0.55rem", borderRadius: "9999px", background: `${pColor}20`, color: pColor, border: `1px solid ${pColor}40` }}>
-                      {p.analysisResult.primaryPersona}
-                    </span>
-                  )}
                   {p.matchTags && p.matchTags.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
                       {p.matchTags.map((tag) => (
@@ -326,66 +287,9 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
           })}
         </div>
 
-        {!embed && me && myResult && (
+        {!embed && me && (
           <div style={{ marginBottom: "2rem" }}>
-            <div style={{ textAlign: "center", marginBottom: "1.25rem" }}>
-              <p style={{ fontSize: uiRem(0.8), color: "var(--color-text-muted)", margin: 0 }}>
-                由本局行为推断
-              </p>
-            </div>
-
-            <div
-              style={{
-                background: "var(--color-bg-card)",
-                border: `1px solid ${personaColor}44`,
-                borderRadius: "1.25rem",
-                padding: "1.5rem",
-                boxShadow: `0 0 24px ${personaColor}10`,
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.75rem",
-                marginBottom: "1rem",
-              }}
-            >
-              <PersonaPrimaryHero
-                personaName={myResult.primaryPersona}
-                serverDesc={myResult.primaryPersonaDesc}
-                personaImages={personaImages}
-              />
-              <PersonaSecondaryHints
-                result={myResult}
-                onOpenPersona={(name) => setPersonaModalName(name)}
-              />
-              {normalizedScores && me && (
-                <PersonaBehaviorProfile
-                  scores={normalizedScores}
-                  game={game}
-                  meId={me.id}
-                  accent={personaColor}
-                />
-              )}
-              <div style={{ height: "240px", marginTop: "0.75rem" }} aria-label="行为六维雷达图">
-                <Radar
-                  data={radarData!}
-                  options={{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: { legend: { display: false } },
-                    scales: {
-                      r: {
-                        min: 0, max: 100,
-                        ticks: { display: false },
-                        pointLabels: { font: { size: 10 }, color: "#94a3b8" },
-                        grid: { color: "rgba(255,255,255,0.06)" },
-                        angleLines: { color: "rgba(255,255,255,0.06)" },
-                      },
-                    },
-                  }}
-                />
-              </div>
-            </div>
-
-            {!embed && me && me.matchTags && me.matchTags.length > 0 && (
+            {me.matchTags && me.matchTags.length > 0 && (
               <div
                 style={{
                   background: "var(--color-bg-card)",
@@ -450,226 +354,237 @@ export const GameOver: React.FC<Props> = ({ game, me, personaImages = {}, tagIma
               </div>
             )}
 
+            {/* 1. 行为六维雷达图与各维度倾向 */}
+            {normalizedScores && radarData && (
+              <div
+                style={{
+                  background: "var(--color-bg-card)",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "1.25rem",
+                  padding: "1.5rem",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.75rem",
+                  marginBottom: "1rem",
+                }}
+              >
+                <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)" }}>
+                  🧭 本局行为六维雷达图
+                </div>
+                <PersonaBehaviorProfile
+                  scores={normalizedScores}
+                  game={game}
+                  meId={me.id}
+                  accent={REPORT_ACCENT}
+                />
+                <div style={{ height: "240px", marginTop: "0.75rem" }} aria-label="行为六维雷达图">
+                  <Radar
+                    data={radarData}
+                    options={{
+                      responsive: true,
+                      maintainAspectRatio: false,
+                      plugins: { legend: { display: false } },
+                      scales: {
+                        r: {
+                          min: 0,
+                          max: 100,
+                          ticks: { display: false },
+                          pointLabels: { font: { size: 11 }, color: "#cbd5e1" },
+                          grid: { color: "rgba(255,255,255,0.08)" },
+                          angleLines: { color: "rgba(255,255,255,0.08)" },
+                        },
+                      },
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 2. 本局财富变化曲线 */}
             <div style={{ background: "var(--color-bg-card)", border: "1px solid var(--color-border)", borderRadius: "1.25rem", padding: "1.25rem", marginBottom: "1rem" }}>
-              <div style={{ fontSize: uiRem(0.7), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)", marginBottom: "0.75rem" }}>
+              <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)", marginBottom: "0.75rem" }}>
                 📈 财富曲线
               </div>
-              <div style={{ height: "160px" }} aria-label="本局财富变化曲线">
+              <div style={{ height: "180px" }} aria-label="本局财富变化曲线">
                 <Line
                   data={lineData}
                   options={{
-                    responsive: true, maintainAspectRatio: false,
+                    responsive: true,
+                    maintainAspectRatio: false,
                     plugins: { legend: { display: false } },
                     scales: {
-                      x: { ticks: { color: "#6b7280", font: { size: 10 } }, grid: { display: false } },
-                      y: { ticks: { color: "#6b7280", font: { size: 10 } }, grid: { color: "rgba(255,255,255,0.04)" } },
+                      x: { ticks: { color: "#94a3b8", font: { size: 11 } }, grid: { display: false } },
+                      y: { ticks: { color: "#94a3b8", font: { size: 11 } }, grid: { color: "rgba(255,255,255,0.06)" } },
                     },
                   }}
                 />
               </div>
             </div>
-          </div>
-        )}
 
-        {!embed && !myResult && me && (
-          <p style={{ textAlign: "center", color: "var(--color-text-muted)", fontSize: uiRem(0.85), marginBottom: "1.5rem" }}>
-            人格分析生成中，请稍后刷新。
-          </p>
+            {/* 3. 三色项目结局柱状图 */}
+            {projectParticipation && projectBarData && (
+              <div style={{ background: "var(--color-bg-card)", border: "1px solid var(--color-border)", borderRadius: "1.25rem", padding: "1.25rem", marginBottom: "1rem" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.85rem" }}>
+                  <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)" }}>
+                    📊 参与项目结局统计
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", fontSize: uiRem(0.78), fontWeight: 700 }}>
+                    <span style={{ color: "#93c5fd" }}>
+                      ● 未完成 {projectParticipation.unfinished.length}
+                    </span>
+                    <span style={{ color: "#6ee7b7" }}>
+                      ● 恰好完成 {projectParticipation.completed.length}
+                    </span>
+                    <span style={{ color: "#fca5a5" }}>
+                      ● 投资失败 {projectParticipation.exploded.length}
+                    </span>
+                  </div>
+                </div>
+                <div style={{ height: "190px" }} aria-label="参与项目三种结局三色柱状图">
+                  <Bar
+                    data={projectBarData}
+                    options={{
+                      responsive: true,
+                      maintainAspectRatio: false,
+                      plugins: { legend: { display: false } },
+                      scales: {
+                        x: {
+                          ticks: { color: "#e2e8f0", font: { size: 12, weight: 700 } },
+                          grid: { display: false },
+                        },
+                        y: {
+                          beginAtZero: true,
+                          max: barMaxCount,
+                          ticks: {
+                            stepSize: barStepSize,
+                            color: "#94a3b8",
+                            font: { size: 11 },
+                            precision: 0,
+                          },
+                          grid: { color: "rgba(255,255,255,0.06)" },
+                        },
+                      },
+                    }}
+                  />
+                </div>
+                {(projectParticipation.unfinished.length > 0 ||
+                  projectParticipation.completed.length > 0 ||
+                  projectParticipation.exploded.length > 0) && (
+                  <div style={{ marginTop: "0.85rem", display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: uiRem(0.8), color: "var(--color-text-secondary)" }}>
+                    {projectParticipation.completed.length > 0 && (
+                      <div>
+                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[1] }}>恰好完成：</strong>
+                        {projectParticipation.completed.join("、")}
+                      </div>
+                    )}
+                    {projectParticipation.unfinished.length > 0 && (
+                      <div>
+                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[0] }}>未完成：</strong>
+                        {projectParticipation.unfinished.join("、")}
+                      </div>
+                    )}
+                    {projectParticipation.exploded.length > 0 && (
+                      <div>
+                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[2] }}>投资失败：</strong>
+                        {projectParticipation.exploded.join("、")}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {!embed && (
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.75rem" }}>
-          <div style={{ display: "flex", justifyContent: "center", gap: "1rem", flexWrap: "wrap", width: "100%" }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.75rem" }}>
+            <div style={{ display: "flex", justifyContent: "center", gap: "1rem", flexWrap: "wrap", width: "100%" }}>
+              {canRematch && (
+                <button
+                  onClick={() => socket.emit("playerRematch")}
+                  className="btn"
+                  type="button"
+                  title="同一房间回到等待房，重新选人数和难度"
+                  style={{
+                    background: "rgba(255,255,255,0.06)",
+                    border: "1px solid var(--color-border)",
+                    color: "var(--color-text-primary)",
+                    minWidth: "10rem",
+                  }}
+                >
+                  🔄 再来一局
+                </button>
+              )}
+            </div>
 
-            {myResult && me && (
-              <button
-                onClick={handleExportPdf}
-                className="btn btn-primary"
-                type="button"
-                disabled={isGeneratingPdf}
-                aria-busy={isGeneratingPdf}
-                style={{
-                  background: "linear-gradient(135deg, #f59e0b, #d97706)",
-                  border: "none",
-                  color: "white",
-                  minWidth: "12rem",
-                }}
-              >
-                {isGeneratingPdf ? pdfProgress || "正在生成 PDF…" : "📄 导出《人生决策手册》"}
-              </button>
-            )}
-
-            {canRematch && (
-              <button
-                onClick={() => socket.emit("playerRematch")}
-                className="btn"
-                type="button"
-                title="同一房间回到等待房，重新选人数和难度"
-                style={{
-                  background: "rgba(255,255,255,0.06)",
-                  border: "1px solid var(--color-border)",
-                  color: "var(--color-text-primary)",
-                  minWidth: "10rem",
-                }}
-              >
-                🔄 再来一局
-              </button>
-            )}
-          </div>
-
-          <div className="gameover-feedback-card">
-            {hasReviewedMatch ? (
-              <>
-                <div className="gameover-feedback-title">✓ 已提交本局评价，感谢你的反馈</div>
-                <div className="gameover-feedback-actions">
+            <div className="gameover-feedback-card">
+              {hasReviewedMatch ? (
+                <>
+                  <div className="gameover-feedback-title">✓ 已提交本局评价，感谢你的反馈</div>
+                  <div className="gameover-feedback-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{
+                        background: "rgba(255,255,255,0.06)",
+                        border: "1px solid var(--color-border)",
+                        color: "var(--color-text-primary)",
+                      }}
+                      onClick={openFeedbackList}
+                    >
+                      查看玩家口碑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{
+                        background: "rgba(201,151,58,0.14)",
+                        border: "1px solid rgba(201,151,58,0.45)",
+                        color: "var(--color-gold)",
+                      }}
+                      onClick={openEditOwnReview}
+                    >
+                      {mySavedReview ? "修改我的评价" : "查看 / 修改"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="gameover-feedback-title">这局玩得怎么样？点星星留下真实评价</div>
+                  <div
+                    className="gameover-feedback-stars"
+                    role="group"
+                    aria-label="为本局打 1 到 5 星"
+                    onMouseLeave={() => setHoverStar(0)}
+                  >
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        className={`gameover-feedback-star${hoverStar >= star ? " is-lit" : ""}`}
+                        aria-label={`打 ${star} 星并写评价`}
+                        onMouseEnter={() => setHoverStar(star)}
+                        onFocus={() => setHoverStar(star)}
+                        onBlur={() => setHoverStar(0)}
+                        onClick={() => openQuickRate(star)}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    style={{
-                      background: "rgba(255,255,255,0.06)",
-                      border: "1px solid var(--color-border)",
-                      color: "var(--color-text-primary)",
-                    }}
+                    className="gameover-feedback-wall-link"
                     onClick={openFeedbackList}
                   >
-                    查看玩家口碑
+                    看看其他玩家怎么评 →
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{
-                      background: "rgba(201,151,58,0.14)",
-                      border: "1px solid rgba(201,151,58,0.45)",
-                      color: "var(--color-gold)",
-                    }}
-                    onClick={openEditOwnReview}
-                  >
-                    {mySavedReview ? "修改我的评价" : "查看 / 修改"}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="gameover-feedback-title">这局玩得怎么样？点星星留下真实评价</div>
-                <div
-                  className="gameover-feedback-stars"
-                  role="group"
-                  aria-label="为本局打 1 到 5 星"
-                  onMouseLeave={() => setHoverStar(0)}
-                >
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      className={`gameover-feedback-star${hoverStar >= star ? " is-lit" : ""}`}
-                      aria-label={`打 ${star} 星并写评价`}
-                      onMouseEnter={() => setHoverStar(star)}
-                      onFocus={() => setHoverStar(star)}
-                      onBlur={() => setHoverStar(0)}
-                      onClick={() => openQuickRate(star)}
-                    >
-                      ★
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="gameover-feedback-wall-link"
-                  onClick={openFeedbackList}
-                >
-                  看看其他玩家怎么评 →
-                </button>
-              </>
-            )}
+                </>
+              )}
+            </div>
           </div>
-
-          {pdfFeedback && (
-            <p
-              role="status"
-              style={{
-                margin: 0,
-                fontSize: uiRem(0.82),
-                color: pdfFeedback.type === "ok" ? "#6ee7b7" : "#fca5a5",
-                textAlign: "center",
-                maxWidth: "28rem",
-              }}
-            >
-              {pdfFeedback.text}
-            </p>
-          )}
-        </div>
         )}
       </div>
-
-      {!embed && me && myResult && pdfRadarData && pdfLineData && pdfProjectBarData && (
-      <div
-        id="pdf-charts-hidden-container"
-        aria-hidden="true"
-        style={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          transform: "translateX(calc(-100% - 100vw))",
-          width: `${Math.max(PDF_RADAR_CAPTURE.width, PDF_LINE_CAPTURE.width, PDF_PROJECT_BAR_CAPTURE.width)}px`,
-          height: `${PDF_RADAR_CAPTURE.height + PDF_LINE_CAPTURE.height + PDF_PROJECT_BAR_CAPTURE.height}px`,
-          opacity: 1,
-          pointerEvents: "none",
-          zIndex: -1,
-          overflow: "hidden",
-        }}
-      >
-        <div
-          id={PDF_RADAR_CHART_ID}
-          style={{
-            width: `${PDF_RADAR_CAPTURE.width}px`,
-            height: `${PDF_RADAR_CAPTURE.height}px`,
-            background: "#ffffff",
-          }}
-        >
-          <Radar
-            key={personaColor}
-            data={pdfRadarData}
-            options={buildPdfChartOptions(personaColor)}
-          />
-        </div>
-        <div
-          id={PDF_LINE_CHART_ID}
-          style={{
-            width: `${PDF_LINE_CAPTURE.width}px`,
-            height: `${PDF_LINE_CAPTURE.height}px`,
-            background: "#ffffff",
-          }}
-        >
-          <Line
-            key={personaColor}
-            data={pdfLineData}
-            options={buildPdfLineChartOptions(personaColor)}
-          />
-        </div>
-        <div
-          id={PDF_PROJECT_BAR_CHART_ID}
-          style={{
-            width: `${PDF_PROJECT_BAR_CAPTURE.width}px`,
-            height: `${PDF_PROJECT_BAR_CAPTURE.height}px`,
-            background: "transparent",
-          }}
-        >
-          <Bar
-            key={pdfProjectBarData.datasets[0].data.join("-")}
-            data={pdfProjectBarData}
-            options={buildPdfProjectBarChartOptions(pdfProjectParticipation!)}
-          />
-        </div>
-      </div>
-      )}
-
-      {personaModalName && (
-        <PersonaTypeModal
-          personaName={personaModalName}
-          personaImages={personaImages}
-          onClose={() => setPersonaModalName(null)}
-        />
-      )}
 
       <TagDetailModal
         selection={selectedTag}

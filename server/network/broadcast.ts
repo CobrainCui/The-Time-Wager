@@ -110,6 +110,8 @@ export function serializeGameForClient(
     labTokenUsage: rawLabTokenUsage,
     labMeta: rawLabMeta,
     isLabExperiment: rawIsLabExperiment,
+    gamePausedFrozeInvestmentTimer: _gamePausedFrozeInvestmentTimer,
+    lastActivityAt: _lastActivityAt,
     ...gamePublic
   } = game;
   const hideInvestments = HIDDEN_INVESTMENT_PHASES.has(game.phase);

@@ -25,6 +25,7 @@ import { appendPublicFeed } from "../util/publicFeed.js";
 export function tryAdvancePhase(game: GameState) {
   const initialPhase = game.phase;
   if (game.phase === "ROOM_WAITING") return;
+  if (typeof game.gamePausedAt === "number") return;
   
   // 1. ERA_INTRO -> INVESTMENT（含道具操作；不再经「进入讨论」闸门）
   if (game.phase === "ERA_INTRO") {

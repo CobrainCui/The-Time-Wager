@@ -5,7 +5,7 @@ import GameRoom from "./GameRoom";
 import { DeviceClaimWait } from "./views/DeviceClaimWait";
 import { Lobby } from "./views/Lobby";
 import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
-import { clearGameSession, loadGameSession, saveReconnectToken } from "./gameSession";
+import { clearGameSession, loadGameSession, markGameSessionSuspended, saveReconnectToken } from "./gameSession";
 import { fetchTagImageVersions, getPlayerAuthToken } from "./api/playerAuth";
 import { ConnectionGate } from "./components/ConnectionGate";
 import { useSocketConnection } from "./hooks/useSocketConnection";
@@ -13,7 +13,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 
 function tryRejoinFromSession() {
   const session = loadGameSession();
-  if (!session?.reconnectToken) return;
+  if (!session?.reconnectToken || session.suspended) return;
   socket.emit("joinGame", {
     roomId: session.roomId,
     name: session.playerName,
@@ -51,6 +51,7 @@ function App() {
     const onPlayerJoined = ({ playerId, reconnectToken }: { playerId: string; reconnectToken?: string }) => {
       setDeviceClaimWait(null);
       setMyPlayerId(playerId);
+      markGameSessionSuspended(false);
       if (reconnectToken) saveReconnectToken(reconnectToken);
     };
     const onDeviceClaimPending = (payload: {
@@ -195,6 +196,17 @@ function App() {
     setMyPlayerId("");
   };
 
+  const handleSuspendToLobby = () => {
+    markGameSessionSuspended(true);
+    socket.emit("suspendToLobby", { pauseIfActive: true });
+    setGame(null);
+    setMyPlayerId("");
+    setPlayerNotify({
+      seq: Date.now(),
+      text: "⏸ 对局已暂停并暂存，可随时在首页点「继续上次对局」回到当前进度",
+    });
+  };
+
   const me = game?.players.find((p) => p.id === myPlayerId);
 
   const notifyToast = playerNotify ? (
@@ -241,6 +253,7 @@ function App() {
             personaImages={personaImages}
             tagImages={tagImages}
             onExit={handleExitRoom}
+            onSuspendToLobby={handleSuspendToLobby}
           />
         </>
       ) : (

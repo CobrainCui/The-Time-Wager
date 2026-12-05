@@ -4,23 +4,28 @@ import type { Phase } from "../types";
 
 interface Props {
   phase: Phase;
+  canPause?: boolean;
   onExit: () => void;
+  onPauseAndHome?: () => void;
 }
 
-function leaveMessage(phase: Phase): string {
+function leaveMessage(phase: Phase, canPause?: boolean): string {
   if (phase === "ROOM_WAITING") {
-    return "退出后回到大厅，需重新加入房间。";
+    return "退出后回到首页，需重新加入房间。";
   }
   if (phase === "GAME_OVER") {
-    return "对局已结束，退出后回到大厅。";
+    return "对局已结束，退出后回到首页。";
   }
   if (phase === "TUTORIAL") {
     return "教程会照常进行。你的座位会显示为离线，用同一昵称再次加入可回到原座位。";
   }
+  if (canPause) {
+    return "如果只是想临时离开一会，建议点「暂停并返回首页」保留当前进度，随时从首页一键回到本局；直接退出将清空快捷恢复入口。";
+  }
   return "未提交的操作不会代你完成。\n用同一昵称再次加入可回到原座位。";
 }
 
-export const LeaveGameButton: React.FC<Props> = ({ phase, onExit }) => {
+export const LeaveGameButton: React.FC<Props> = ({ phase, canPause, onExit, onPauseAndHome }) => {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -132,9 +137,23 @@ export const LeaveGameButton: React.FC<Props> = ({ phase, onExit }) => {
                 whiteSpace: "pre-line",
               }}
             >
-              {leaveMessage(phase)}
+              {leaveMessage(phase, canPause)}
             </p>
             <div className="leave-game-modal__actions">
+              {canPause && onPauseAndHome && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={confirming}
+                  onClick={() => {
+                    if (confirming) return;
+                    setConfirming(true);
+                    onPauseAndHome();
+                  }}
+                >
+                  ⏸ 暂停并返回首页
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-danger"

@@ -4,6 +4,7 @@ import { TutorialSlidePanel } from "../tutorial/TutorialSlidePanel";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { preloadTutorialProjectCovers } from "../tutorial/preloadTutorialImages";
 import { uiRem } from "../utils/typography";
+import { RuleAgentChat } from "../components/ruleAgent/RuleAgentChat";
 
 /**
  * 玩家版【教程】：与主持人在房间内统一开启的教程完全相同（同一份 TUTORIAL_SLIDES、
@@ -113,6 +114,7 @@ export const LobbyTutorial: React.FC<Props> = ({ playerName, onClose }) => {
           </div>
         </div>
       </div>
+      <RuleAgentChat />
     </div>
   );
 };

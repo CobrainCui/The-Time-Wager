@@ -5,6 +5,7 @@ import { clearActionDeadline } from "./actionDeadline.js";
 
 /** 投资阶段倒计时结束；BUFF 阶段仅清除残留的 investmentEndsAt */
 export function handleActionTimeExpired(game: GameState): boolean {
+  if (typeof game.gamePausedAt === "number") return false;
   if (game.phase === "BUFF_USAGE") {
     if (!game.investmentEndsAt) return false;
     console.warn(

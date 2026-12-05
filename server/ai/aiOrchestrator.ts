@@ -308,6 +308,18 @@ export function hasAiTurnInFlight(roomId: string): boolean {
   return state.inFlight.size > 0 || state.reinvestingIds.size > 0;
 }
 
+/** 对局恢复时把 AI 阶段计时与进行中请求时间往后平移，避免暂停期间被误判为超时 */
+export function shiftAiRoomTimers(roomId: string, deltaMs: number): void {
+  if (deltaMs <= 0) return;
+  const state = AI_ROOMS.get(roomId);
+  if (!state) return;
+  state.phaseStartedAt += deltaMs;
+  if (state.openingUntil > 0) state.openingUntil += deltaMs;
+  for (const [playerId, startedAt] of state.inFlight.entries()) {
+    state.inFlight.set(playerId, startedAt + deltaMs);
+  }
+}
+
 function aiPlayers(game: GameState): Player[] {
   return game.players.filter((p) => isAiPlayer(p) && p.connected);
 }
@@ -2882,6 +2894,7 @@ export async function ensureAiCommunityNaming(
 
 export async function handleAIPhase(game: GameState, io: Server | null): Promise<void> {
   if (game.isLabExperiment) return;
+  if (typeof game.gamePausedAt === "number") return;
   if (!AI_BOT_ENABLED) return;
   try {
     await handleAIPhaseInner(game, io);
@@ -2938,6 +2951,7 @@ async function handleAIPhaseInner(game: GameState, io: Server | null): Promise<v
 
 export function ensureAiProgress(game: GameState, io: Server | null): boolean {
   if (game.isLabExperiment) return false;
+  if (typeof game.gamePausedAt === "number") return false;
   if (!AI_BOT_ENABLED) return false;
   try {
     return ensureAiProgressInner(game, io);

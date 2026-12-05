@@ -101,10 +101,92 @@ function makeBlankBoardSeat(game: GameState): Player {
   };
 }
 
+const PAUSE_PHASE_LABELS: Record<string, string> = {
+  ERA_INTRO: "时代介绍",
+  AUCTION: "道具拍卖",
+  BUFF_USAGE: "道具阶段",
+  INVESTMENT: "精力投资",
+  SETTLEMENT: "本轮结算",
+  COMMUNITY_NAMING: "社区命名",
+};
+
+const GamePausedOverlay: React.FC<{
+  game: GameState;
+  canControlPause: boolean;
+  onResume: () => void;
+  onSuspendToLobby?: () => void;
+}> = ({ game, canControlPause, onResume, onSuspendToLobby }) => {
+  const [resuming, setResuming] = useState(false);
+  const humans = game.players.filter((p) => !isAiPlayer(p));
+  const phaseLabel = PAUSE_PHASE_LABELS[game.phase] || "对局中";
+
+  return (
+    <div className="game-paused-overlay" role="dialog" aria-modal="true" aria-label="对局已暂停">
+      <div className="game-paused-card animate-scaleIn">
+        <div className="game-paused-badge">⏸ 对局已暂停</div>
+        <h2 className="game-paused-title">
+          第 {game.currentEra} 时代 · 第 {game.globalRound} 轮 · {phaseLabel}
+        </h2>
+        <p className="game-paused-sub">
+          由 <strong>{game.gamePausedByName || "房主"}</strong> 暂停；所有倒计时与 AI 推演已冻结，当前进度已保留在房间 <code>{game.roomId}</code>。
+        </p>
+
+        {humans.length > 1 && (
+          <div className="game-paused-roster">
+            <div className="game-paused-roster-label">真人玩家状态</div>
+            <div className="game-paused-roster-list">
+              {humans.map((p) => (
+                <span
+                  key={p.id}
+                  className={`game-paused-roster-pill${p.connected ? " is-on" : " is-off"}`}
+                >
+                  <i aria-hidden>{p.connected ? "●" : "○"}</i>
+                  <span>{p.name}</span>
+                  <em>{p.connected ? "在线" : "暂离"}</em>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="game-paused-actions">
+          {canControlPause ? (
+            <button
+              type="button"
+              className="btn btn-gold game-paused-resume-btn"
+              disabled={resuming}
+              onClick={() => {
+                setResuming(true);
+                onResume();
+                window.setTimeout(() => setResuming(false), 4000);
+              }}
+            >
+              {resuming ? "正在恢复…" : "▶ 继续对局"}
+            </button>
+          ) : (
+            <div className="game-paused-wait-hint">正在等待房主恢复对局…</div>
+          )}
+
+          {onSuspendToLobby && (
+            <button
+              type="button"
+              className="btn btn-secondary game-paused-home-btn"
+              onClick={onSuspendToLobby}
+            >
+              🏠 暂存并返回首页
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface Props {
   game: GameState;
   myPlayerId?: string;
   onExit?: () => void;
+  onSuspendToLobby?: () => void;
   projectImages?: Record<number, number>;
   eraImages?: Record<string, number>;
   buffImages?: Record<string, number>;
@@ -126,6 +208,7 @@ export default function GameRoom({
   game,
   myPlayerId,
   onExit,
+  onSuspendToLobby,
   projectImages = {},
   eraImages = {},
   buffImages = {},
@@ -375,6 +458,11 @@ export default function GameRoom({
     game.phase !== "ROOM_WAITING";
   const helpOverlayOnOpen = isIntro && isDesktopLayout;
   const useSplitScroll = !contained && showHelpSidebar;
+  const isPausablePhase = !["ROOM_WAITING", "TUTORIAL", "GAME_OVER"].includes(game.phase);
+  const owner = game.players.find((p) => p.id === game.roomOwnerId);
+  const canControlPause =
+    !embed && !readOnly && (!owner || owner.id === me.id || !owner.connected);
+  const isGamePaused = !embed && typeof game.gamePausedAt === "number";
 
   return (
     <div
@@ -383,7 +471,32 @@ export default function GameRoom({
       }`}
       style={!contained && !useSplitScroll ? { minHeight: embed ? undefined : "100vh" } : undefined}
     >
-      {onExit && <LeaveGameButton phase={game.phase} onExit={onExit} />}
+      {(onExit || (isPausablePhase && canControlPause)) && (
+        <div className="game-room-top-actions">
+          {isPausablePhase && canControlPause && (
+            <button
+              type="button"
+              className="pause-game-btn"
+              onClick={() => {
+                if (!isGamePaused) socket.emit("playerPauseGame");
+              }}
+              title="暂停对局（倒计时与 AI 均会冻结）"
+              aria-label="暂停对局"
+            >
+              <span className="pause-game-btn__icon" aria-hidden>⏸</span>
+              <span className="pause-game-btn__text">{isGamePaused ? "已暂停" : "暂停"}</span>
+            </button>
+          )}
+          {onExit && (
+            <LeaveGameButton
+              phase={game.phase}
+              canPause={isPausablePhase && canControlPause}
+              onExit={onExit}
+              onPauseAndHome={onSuspendToLobby}
+            />
+          )}
+        </div>
+      )}
       {showHelpSidebar && (
         <PlayerGameHelp
           panel={sidebarPanel}
@@ -403,6 +516,15 @@ export default function GameRoom({
           {renderMainView()}
         </div>
         {!embed && !readOnly && game.aiDeadlinePaused && <AiStuckBanner game={game} me={me} />}
+        {isGamePaused && (
+          <GamePausedOverlay
+            key={game.gamePausedAt}
+            game={game}
+            canControlPause={canControlPause}
+            onResume={() => socket.emit("playerResumeGame")}
+            onSuspendToLobby={onSuspendToLobby}
+          />
+        )}
         {!embed && !readOnly && <RuleAgentChat />}
         {!embed && showTransactionOverlay && game.phase !== "COMMUNITY_NAMING" && (
           <PlayerChatSystem game={game} me={me} readOnly={readOnly} />

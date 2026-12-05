@@ -38,6 +38,8 @@ import { hasConnectedHuman } from "../util/roomHumans.js";
 interface AutoRoomState {
   phaseKey: string;
   deadlineAt: number;
+  /** 对局暂停时保存 autoHostNextActionAt 的剩余时间，恢复时回补 */
+  pausedNextActionRemainingMs?: number;
   /** 命名阶段：AI 首富的模型调用是否已多等过一次 */
   aiNamingRetried?: boolean;
   /** 有真人时：下一次「停留过久」提醒的时间 */
@@ -116,6 +118,39 @@ export function resetAutoHostState(roomId: string): void {
 export function pruneAutoHostRooms(activeRoomIds: Set<string>): void {
   for (const roomId of AUTO_ROOMS.keys()) {
     if (!activeRoomIds.has(roomId)) AUTO_ROOMS.delete(roomId);
+  }
+}
+
+/** 对局暂停时冻结自动主持的可见倒计时 */
+export function pauseAutoHostRoom(game: GameState, now = Date.now()): void {
+  const state = AUTO_ROOMS.get(game.roomId);
+  if (state) {
+    if (typeof game.autoHostNextActionAt === "number" && game.autoHostNextActionAt > now) {
+      state.pausedNextActionRemainingMs = game.autoHostNextActionAt - now;
+    } else {
+      state.pausedNextActionRemainingMs = undefined;
+    }
+  }
+  game.autoHostNextActionAt = undefined;
+}
+
+/** 对局恢复时把自动主持内部计时往后平移暂停时长 */
+export function resumeAutoHostRoom(
+  game: GameState,
+  pausedDeltaMs: number,
+  now = Date.now()
+): void {
+  const state = AUTO_ROOMS.get(game.roomId);
+  if (!state) return;
+  const delta = Math.max(0, pausedDeltaMs);
+  if (delta > 0) {
+    if (state.deadlineAt > 0) state.deadlineAt += delta;
+    if (typeof state.nextReminderAt === "number") state.nextReminderAt += delta;
+    if (typeof state.allLockedSince === "number") state.allLockedSince += delta;
+  }
+  if (typeof state.pausedNextActionRemainingMs === "number") {
+    game.autoHostNextActionAt = now + Math.max(0, state.pausedNextActionRemainingMs);
+    state.pausedNextActionRemainingMs = undefined;
   }
 }
 
@@ -356,6 +391,7 @@ export function ensureAutoHost(
   now = Date.now()
 ): boolean {
   if (game.isLabExperiment) return false;
+  if (typeof game.gamePausedAt === "number") return false;
   if (!game.autoHostEnabled) {
     if (game.autoStartAt != null || game.autoHostNextActionAt != null) {
       game.autoStartAt = undefined;

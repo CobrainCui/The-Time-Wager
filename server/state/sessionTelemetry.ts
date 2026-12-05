@@ -6,6 +6,7 @@ export type SessionEventType =
   | "investment_submitted"
   | "admin_investment_reverted"
   | "investment_timer"
+  | "game_pause"
   | "player_ready"
   | "presence"
   | "buff_used"

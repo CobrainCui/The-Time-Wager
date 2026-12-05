@@ -677,6 +677,14 @@ export interface GameState {
   aiFailures?: Record<string, AiAgentFailure>;
   /** 投资倒计时是否因 AI 故障被系统暂停（管理员恢复后自动继续） */
   aiDeadlinePaused?: boolean;
+  /** 对局暂停时间戳（由房主或在线真人玩家主动暂停；有值时倒计时、自动推进与 AI 均冻结） */
+  gamePausedAt?: number;
+  gamePausedByPlayerId?: string;
+  gamePausedByName?: string;
+  /** 仅服务端内部标记：本次对局暂停是否顺带冻结了投资倒计时（恢复时仅在这种情况下自动续表） */
+  gamePausedFrozeInvestmentTimer?: boolean;
+  /** 仅服务端内部标记：最近一次玩家活动或暂存时间，用于延长暂停/断线房间 TTL */
+  lastActivityAt?: number;
   /** 产品版 AI 决策内心戏日志（仅管理端上帝视图可见） */
   aiDecisions?: ProductAiDecision[];
   /** 产品版 AI 本局累计 token 消耗（仅管理端上帝视图可见） */
@@ -780,6 +788,11 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
 
     investmentEndsAt: undefined,
     investmentTimerPausedAt: undefined,
+    gamePausedAt: undefined,
+    gamePausedByPlayerId: undefined,
+    gamePausedByName: undefined,
+    gamePausedFrozeInvestmentTimer: undefined,
+    lastActivityAt: Date.now(),
     tutorialStep: 0,
 
     autoHostEnabled: AUTO_HOST_ENABLED,
@@ -895,6 +908,11 @@ export function resetGameSession(game: GameState): void {
   game.aiChatStatuses = {};
   game.investmentEndsAt = undefined;
   game.investmentTimerPausedAt = undefined;
+  game.gamePausedAt = undefined;
+  game.gamePausedByPlayerId = undefined;
+  game.gamePausedByName = undefined;
+  game.gamePausedFrozeInvestmentTimer = undefined;
+  game.lastActivityAt = Date.now();
   game.buffPhaseEndsAt = undefined;
   game.discussionEndsAt = undefined;
   game.tutorialStep = 0;

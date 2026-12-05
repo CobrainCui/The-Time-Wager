@@ -399,6 +399,10 @@ export interface GameState {
   investmentEndsAt?: number;
   /** 有值表示投资倒计时已暂停；剩余 = investmentEndsAt - pausedAt */
   investmentTimerPausedAt?: number;
+  /** 对局暂停状态（玩家主动暂停时写入） */
+  gamePausedAt?: number;
+  gamePausedByPlayerId?: string;
+  gamePausedByName?: string;
   buffPhaseEndsAt?: number;
   /** 与 investmentEndsAt 同包下发，用于校正倒计时 */
   serverNow?: number;

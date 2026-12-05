@@ -1,20 +1,42 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { socket } from "../socket";
-import { clearGameSession, loadGameSession, saveGameSession } from "../gameSession";
+import {
+  clearGameSession,
+  loadGameSession,
+  markGameSessionSuspended,
+  saveGameSession,
+} from "../gameSession";
 import { LobbyTutorial } from "./LobbyTutorial";
-import { RuleAgentChat } from "../components/ruleAgent/RuleAgentChat";
+import { PlayerExhibitionPage, type ExhibitionTab } from "./PlayerExhibitionPage";
 import { FeedbackWall } from "../components/feedback/FeedbackWall";
 import { PlayerAuthModal } from "../components/PlayerAuthModal";
-import { PlayerExhibitionModal, type ExhibitionTab } from "../components/PlayerExhibitionModal";
 import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
+import { TAG_CATALOG } from "../config/tagCatalog";
 import {
   clearPlayerAuthToken,
   fetchCurrentPlayer,
   getPlayerAuthToken,
   type PlayerAccount,
 } from "../api/playerAuth";
+
+type LobbyView = "home" | "play" | "exhibition";
+
+interface SessionStatusPayload {
+  roomId: string;
+  playerName: string;
+  exists: boolean;
+  canResume: boolean;
+  phase: string | null;
+  paused: boolean;
+  pausedByName: string | null;
+  currentEra: number | null;
+  roundInEra: number | null;
+  globalRound: number | null;
+  humanCount: number;
+  onlineHumanCount: number;
+}
 
 const NICKNAME_KEY = "gydd_nickname";
 
@@ -38,22 +60,58 @@ function normalizeRoomCode(raw: string): string {
   return raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6);
 }
 
+const PHASE_LABEL: Record<string, string> = {
+  ROOM_WAITING: "准备中",
+  ERA_INTRO: "时代介绍",
+  TUTORIAL: "教程中",
+  AUCTION: "拍卖中",
+  BUFF_USAGE: "道具阶段",
+  INVESTMENT: "投资中",
+  SETTLEMENT: "结算中",
+  COMMUNITY_NAMING: "社区命名",
+};
+
 interface Props {
   /** 预留：大厅不再依赖对局状态 */
   game?: unknown;
   tagImages?: Record<string, number>;
 }
 
-/**
- * 首页（进入房间之前）。
- * 设计取舍：一名新玩家打开网页时只需要回答一个问题——「叫什么名字」，
- * 然后点一个按钮就能开局。房号 / 人数 / 难度全部后置。
- */
+/** 中央天平徽记 */
+const ScaleEmblem: React.FC = () => (
+  <svg
+    className="lobby-scale-emblem"
+    width="52"
+    height="52"
+    viewBox="0 0 64 64"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="gyScaleGold" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#fff3c4" />
+        <stop offset="48%" stopColor="#e5b85c" />
+        <stop offset="100%" stopColor="#b07d22" />
+      </linearGradient>
+    </defs>
+    <path d="M32 10V50" stroke="url(#gyScaleGold)" strokeWidth="2.6" strokeLinecap="round" />
+    <path d="M21 52H43" stroke="url(#gyScaleGold)" strokeWidth="2.8" strokeLinecap="round" />
+    <path d="M14 21H50" stroke="url(#gyScaleGold)" strokeWidth="2.4" strokeLinecap="round" />
+    <circle cx="32" cy="10" r="2.8" fill="#fde68a" />
+    <path d="M14 21L8.5 34.5H19.5L14 21Z" stroke="url(#gyScaleGold)" strokeWidth="1.9" strokeLinejoin="round" />
+    <path d="M8 34.5C8.8 38.2 11.2 40 14 40C16.8 40 19.2 38.2 20 34.5H8Z" fill="url(#gyScaleGold)" fillOpacity="0.88" />
+    <path d="M50 21L44.5 34.5H55.5L50 21Z" stroke="url(#gyScaleGold)" strokeWidth="1.9" strokeLinejoin="round" />
+    <path d="M44 34.5C44.8 38.2 47.2 40 50 40C52.8 40 55.2 38.2 56 34.5H44Z" fill="url(#gyScaleGold)" fillOpacity="0.88" />
+  </svg>
+);
+
 export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
-  const stored = loadGameSession();
   const invitedRoom = normalizeRoomCode(
     new URLSearchParams(window.location.search).get("room") || ""
   );
+  const [stored, setStored] = useState(() => loadGameSession());
+  const [view, setView] = useState<LobbyView>(() => (invitedRoom ? "play" : "home"));
   const [name, setName] = useState(() => stored?.playerName || loadNickname());
   const [roomId, setRoomId] = useState(() => invitedRoom || stored?.roomId || "");
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
@@ -64,12 +122,44 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authInitialTab, setAuthInitialTab] = useState<"login" | "register">("login");
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [openHistoryAfterAuth, setOpenHistoryAfterAuth] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [exhibitionTab, setExhibitionTab] = useState<ExhibitionTab>("exhibition");
-  const [hasStoredSession, setHasStoredSession] = useState(() => Boolean(stored));
+  const [sessionStatus, setSessionStatus] = useState<SessionStatusPayload | null>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const { toast, showToast, clearToast } = useInlineToast(3800);
+
+  const navigateTo = useCallback((nextView: LobbyView, replace = false) => {
+    setError(null);
+    setView(nextView);
+    try {
+      const state = { lobbyView: nextView };
+      if (replace) {
+        window.history.replaceState(state, "");
+      } else if (window.history.state?.lobbyView !== nextView) {
+        window.history.pushState(state, "");
+      }
+    } catch {
+      /* ignore history API restrictions */
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.history.replaceState({ lobbyView: invitedRoom ? "play" : "home" }, "");
+    } catch {
+      /* ignore */
+    }
+    const onPopState = (e: PopStateEvent) => {
+      const next = e.state?.lobbyView as LobbyView | undefined;
+      setError(null);
+      if (next === "play" || next === "exhibition" || next === "home") {
+        setView(next);
+      } else {
+        setView("home");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [invitedRoom]);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,34 +177,71 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     };
   }, []);
 
+  // 向服务端核验本机缓存的对局是否仍可继续（含是否处于暂停状态）
+  useEffect(() => {
+    const queryStatus = () => {
+      const current = loadGameSession();
+      setStored(current);
+      if (!current) {
+        setSessionStatus(null);
+        return;
+      }
+      if (socket.connected) {
+        socket.emit("checkSessionStatus", {
+          roomId: current.roomId,
+          playerName: current.playerName,
+        });
+      }
+    };
+
+    const onSessionStatus = (payload: SessionStatusPayload) => {
+      const current = loadGameSession();
+      if (!current || payload.roomId !== current.roomId || payload.playerName !== current.playerName) {
+        return;
+      }
+      if (!payload.canResume) {
+        clearGameSession();
+        setStored(null);
+        setSessionStatus(null);
+        return;
+      }
+      setSessionStatus(payload);
+    };
+
+    socket.on("connect", queryStatus);
+    socket.on("sessionStatus", onSessionStatus);
+    queryStatus();
+
+    return () => {
+      socket.off("connect", queryStatus);
+      socket.off("sessionStatus", onSessionStatus);
+    };
+  }, [view]);
+
   useEffect(() => {
     const clearBusy = () => setBusy(null);
+    const onError = (msg: string) => setError(String(msg || "加入失败，请重试"));
     socket.on("playerJoined", clearBusy);
     socket.on("deviceClaimPending", clearBusy);
     socket.on("error", clearBusy);
+    socket.on("error", onError);
     return () => {
       socket.off("playerJoined", clearBusy);
       socket.off("deviceClaimPending", clearBusy);
       socket.off("error", clearBusy);
-    };
-  }, []);
-
-  useEffect(() => {
-    const onError = (msg: string) => setError(String(msg || "加入失败，请重试"));
-    socket.on("error", onError);
-    return () => {
       socket.off("error", onError);
     };
   }, []);
 
   const cleanName = name.trim();
 
-  const joinRoom = (targetRoom: string, playerName = cleanName) => {
+  const joinRoom = (targetRoom: string, playerName = cleanName, opts?: { autoResume?: boolean }) => {
     const room = normalizeRoomCode(targetRoom);
     if (!room || !playerName) return;
     setError(null);
     saveNickname(playerName);
     saveGameSession(room, playerName);
+    setStored(loadGameSession());
     const session = loadGameSession();
     const reconnectToken =
       session?.roomId === room && session?.playerName === playerName
@@ -125,6 +252,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
       name: playerName,
       reconnectToken,
       playerAuthToken: getPlayerAuthToken() ?? undefined,
+      ...(opts?.autoResume ? { autoResume: true } : {}),
     });
   };
 
@@ -168,40 +296,32 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   };
 
   const resumeSession = () => {
-    if (!stored) return;
+    const current = loadGameSession();
+    if (!current) return;
+    markGameSessionSuspended(false);
     setBusy("join");
-    setName(stored.playerName);
-    setRoomId(stored.roomId);
-    joinRoom(stored.roomId, stored.playerName);
+    setName(current.playerName);
+    setRoomId(current.roomId);
+    joinRoom(current.roomId, current.playerName, { autoResume: true });
   };
 
   const clearLocalSession = () => {
     clearGameSession();
-    setHasStoredSession(false);
-    setRoomId("");
+    setStored(null);
+    setSessionStatus(null);
+    if (!invitedRoom) setRoomId("");
     setError(null);
   };
 
-  const openLoginModal = (tab: "login" | "register" = "login", notice: string | null = null, thenHistory = false) => {
+  const openLoginModal = (tab: "login" | "register" = "login", notice: string | null = null) => {
     setAuthInitialTab(tab);
     setAuthNotice(notice);
-    setOpenHistoryAfterAuth(thenHistory);
     setAuthModalOpen(true);
   };
 
   const openExhibition = (tab: ExhibitionTab = "exhibition") => {
-    if (!account) {
-      openLoginModal("login", "登录后即可开启个人展馆、查看历史战绩与佩戴招牌称号", true);
-      return;
-    }
     setExhibitionTab(tab);
-    setHistoryOpen(true);
-  };
-
-  const handleOpenHistory = () => openExhibition("exhibition");
-
-  const handleQuickLogout = () => {
-    setLogoutConfirmOpen(true);
+    navigateTo("exhibition");
   };
 
   const confirmQuickLogout = () => {
@@ -211,220 +331,305 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     showToast("已退出登录，当前为游客模式", "info");
   };
 
+  const unlockedCount = account
+    ? TAG_CATALOG.filter((t) => ((account.tagCounts ?? {})[t.id] ?? 0) > 0).length
+    : 0;
+
+  const canShowResume = Boolean(stored && (sessionStatus === null ? stored.suspended || Boolean(stored.reconnectToken) : sessionStatus.canResume));
+  const resumeMetaText = sessionStatus
+    ? `${sessionStatus.paused ? "⏸ 已暂停" : PHASE_LABEL[sessionStatus.phase ?? ""] || "进行中"}${
+        sessionStatus.currentEra && sessionStatus.phase !== "ROOM_WAITING"
+          ? ` · 第 ${sessionStatus.currentEra} 时代 第 ${sessionStatus.globalRound ?? 1} 轮`
+          : ""
+      }`
+    : stored?.suspended
+      ? "⏸ 已暂停"
+      : "继续对局";
+
+  const renderTopAccountBar = () => (
+    <div className="lobby-topbar-account">
+      {account ? (
+        <>
+          <button
+            type="button"
+            className="lobby-account-pill"
+            onClick={() => openExhibition("settings")}
+            title="打开个人展馆与账号设置"
+          >
+            <span aria-hidden>👤</span>
+            <span>{account.nickname}</span>
+            <em>@{account.username}</em>
+          </button>
+          {account.equippedTag && (
+            <PlayerTagBadge
+              tag={toBadgeVisualInput(account.equippedTag)}
+              tagImages={tagImages}
+              size="xs"
+              onClick={() => openExhibition("exhibition")}
+              title="当前佩戴招牌称号，点击打开个人展馆更换"
+            />
+          )}
+          <button
+            type="button"
+            className="lobby-account-btn lobby-account-btn--logout"
+            onClick={() => setLogoutConfirmOpen(true)}
+          >
+            退出
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="lobby-account-btn lobby-account-btn--primary"
+          onClick={() => openLoginModal("login", null)}
+        >
+          登录 / 注册
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <>
       {tutorialOpen && <LobbyTutorial playerName={name} onClose={() => setTutorialOpen(false)} />}
-      <div className="lobby-page">
-        <div className="lobby-glow" aria-hidden />
-        <main className="lobby-shell">
-          <section className="lobby-hero">
-            <div className="lobby-eyebrow">多人实时决策桌游</div>
-            <h1 className="lobby-title">光阴对弈</h1>
-            <div className="lobby-subtitle">TIME GAMBIT</div>
-            <p className="lobby-pitch">
-              四个时代，八轮下注。
-              <br />
-              用有限的精力，押出你的一生。
-            </p>
-            <ul className="lobby-points">
-              <li>
-                <span className="lobby-point-icon" aria-hidden>🤖</span>
-                <span>
-                  <strong>可单人，也可多人联机</strong>
-                  <em>默认等待朋友进房，也可在准备界面一键补齐 AI 陪玩。</em>
-                </span>
-              </li>
-              <li>
-                <span className="lobby-point-icon" aria-hidden>👥</span>
-                <span>
-                  <strong>4–6 人灵活开局</strong>
-                  <em>进房后左上角复制房间号或邀请链接，4/5/6 人局均已自动平衡。</em>
-                </span>
-              </li>
-              <li>
-                <span className="lobby-point-icon" aria-hidden>⏱</span>
-                <span>
-                  <strong>约 30 分钟一局</strong>
-                  <em>每轮只需拖动分配精力，其余交给系统推进。</em>
-                </span>
-              </li>
-            </ul>
-            <button type="button" className="lobby-tutorial-link" onClick={() => setTutorialOpen(true)}>
-              📖 3 分钟看懂怎么玩
-            </button>
-          </section>
 
-          <section className="lobby-card">
-            <div className="lobby-account-bar">
-              {account ? (
-                <>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", minWidth: 0 }}>
-                    <button
-                      type="button"
-                      className="lobby-account-pill"
-                      onClick={() => openExhibition("settings")}
-                      title="管理账号与修改默认昵称/密码"
-                    >
-                      <span aria-hidden>👤</span>
-                      <span>{account.nickname}</span>
-                      <em>@{account.username}</em>
-                    </button>
-                    {account.equippedTag && (
-                      <PlayerTagBadge
-                        tag={toBadgeVisualInput(account.equippedTag)}
-                        tagImages={tagImages}
-                        size="xs"
-                        onClick={() => openExhibition("exhibition")}
-                        title="当前佩戴招牌称号，点击打开个人展馆更换"
-                      />
-                    )}
-                  </div>
-                  <div className="lobby-account-actions">
-                    <button
-                      type="button"
-                      className="lobby-account-btn lobby-account-btn--history"
-                      onClick={handleOpenHistory}
-                    >
-                      🏛️ 个人展馆
-                    </button>
-                    <button
-                      type="button"
-                      className="lobby-account-btn lobby-account-btn--logout"
-                      onClick={handleQuickLogout}
-                    >
-                      退出
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span className="lobby-guest-badge">游客模式（可直接开局）</span>
-                  <div className="lobby-account-actions">
-                    <button
-                      type="button"
-                      className="lobby-account-btn lobby-account-btn--primary"
-                      onClick={() => openLoginModal("login", null, false)}
-                    >
-                      玩家登录 / 注册
-                    </button>
-                    <button
-                      type="button"
-                      className="lobby-account-btn lobby-account-btn--history"
-                      onClick={handleOpenHistory}
-                    >
-                      🏛️ 个人展馆
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+      {view === "exhibition" ? (
+        <PlayerExhibitionPage
+          key={`${account?.id ?? "guest"}:${exhibitionTab}`}
+          account={account}
+          tagImages={tagImages}
+          initialTab={exhibitionTab}
+          onAccountUpdated={(acc) => {
+            setAccount(acc);
+            setName((prev) => (prev.trim() ? prev : acc.nickname));
+          }}
+          onLoggedOut={() => setAccount(null)}
+          onRequestLogin={(tab = "login", notice) => openLoginModal(tab, notice ?? null)}
+          onBackHome={() => navigateTo("home")}
+          onGoPlay={() => navigateTo("play")}
+        />
+      ) : view === "play" ? (
+        <div className="playhall-page">
+          <div className="lobby-art-bg" aria-hidden="true" />
+          <div className="lobby-art-scrim" aria-hidden="true" />
 
-            <label className="lobby-field">
-              <span>{account ? "本局昵称（可修改为临时昵称）" : "你的昵称"}</span>
-              <input
-                className="input"
-                value={name}
-                onChange={(e) => setName(e.target.value.slice(0, 12))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") startNewGame();
-                }}
-                placeholder="例如：阿弈"
-                aria-label="昵称"
-                maxLength={12}
-                autoComplete="nickname"
-              />
-            </label>
-
-            {hasStoredSession && stored && (
-              <button type="button" className="lobby-resume" onClick={resumeSession} disabled={busy !== null}>
-                <span>继续上次对局</span>
-                <span className="lobby-resume-code">{stored.roomId}</span>
+          <header className="subpage-topbar">
+            <div className="subpage-topbar-inner">
+              <button type="button" className="subpage-back-btn" onClick={() => navigateTo("home")}>
+                ← 返回首页
               </button>
-            )}
-
-            <button
-              type="button"
-              className="btn btn-primary lobby-primary"
-              onClick={startNewGame}
-              disabled={busy !== null}
-              title={cleanName ? undefined : "先填一个昵称再开始"}
-            >
-              {busy === "create" ? "正在创建房间…" : busy === "join" ? "正在进入…" : "开始一局"}
-            </button>
-            <p className="lobby-hint">
-              可单人开局，也可邀朋友联机同房；进房后，所有人均可在准备界面左上角查看房间号或一键分享邀请。
-            </p>
-
-            <div className="lobby-divider" role="separator">
-              <span>或加入朋友的房间</span>
+              <div className="subpage-topbar-title">
+                <span>开始对弈</span>
+              </div>
+              <div className="subpage-topbar-right">
+                {renderTopAccountBar()}
+              </div>
             </div>
+          </header>
 
-            <div className="lobby-join-row">
-              <input
-                className="input input-mono lobby-join-input"
-                value={roomId}
-                onChange={(e) => setRoomId(normalizeRoomCode(e.target.value))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") joinExisting();
-                }}
-                placeholder="输入房间号"
-                aria-label="房间号"
-                maxLength={6}
-                autoCapitalize="characters"
-                spellCheck={false}
-              />
+          <main className="playhall-single-main">
+            <section className={`playhall-unified-card${invitedRoom ? " is-invited" : ""}`}>
+              {canShowResume && stored && (
+                <div className="playhall-resume-inline">
+                  <div className="playhall-resume-info">
+                    <span className="playhall-resume-badge">{resumeMetaText}</span>
+                    <strong>{stored.roomId}</strong>
+                    <span>{stored.playerName}</span>
+                  </div>
+                  <div className="playhall-resume-actions">
+                    <button
+                      type="button"
+                      className="btn btn-gold"
+                      onClick={resumeSession}
+                      disabled={busy !== null}
+                    >
+                      {busy === "join" ? "正在返回…" : "▶ 继续上次对局"}
+                    </button>
+                    <button
+                      type="button"
+                      className="playhall-clear-btn"
+                      onClick={clearLocalSession}
+                      disabled={busy !== null}
+                    >
+                      清除
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="playhall-unified-section">
+                <div className="playhall-unified-label-row">
+                  <label htmlFor="playhall-nickname" className="playhall-unified-label">
+                    你的昵称
+                  </label>
+                  {account?.equippedTag && (
+                    <PlayerTagBadge
+                      tag={toBadgeVisualInput(account.equippedTag)}
+                      tagImages={tagImages}
+                      size="sm"
+                      onClick={() => openExhibition("exhibition")}
+                    />
+                  )}
+                </div>
+                <input
+                  id="playhall-nickname"
+                  className="input playhall-unified-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value.slice(0, 12))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      if (invitedRoom) joinExisting();
+                      else startNewGame();
+                    }
+                  }}
+                  placeholder="起个名字（1–12 字）"
+                  maxLength={12}
+                  autoComplete="nickname"
+                />
+              </div>
+
               <button
                 type="button"
-                className="btn btn-secondary lobby-join-btn"
-                onClick={joinExisting}
-                disabled={!cleanName || !roomId || busy !== null}
-                title={
-                  !cleanName
-                    ? "请先在上方填写昵称"
-                    : !roomId
-                      ? "请输入 4–6 位房间号"
-                      : "加入该房间"
-                }
+                className="btn btn-primary playhall-create-btn"
+                onClick={startNewGame}
+                disabled={busy !== null}
+                title={cleanName ? undefined : "先填一个昵称再开始"}
               >
-                加入房间
+                {busy === "create"
+                  ? "正在创建房间…"
+                  : busy === "join"
+                    ? "正在进入…"
+                    : "创建新房间"}
               </button>
-            </div>
-            {(!cleanName || !normalizeRoomCode(roomId)) && (
-              <p className="lobby-join-hint">
-                {!cleanName
-                  ? "💡 请先在上方输入你的昵称，即可开局或加入房间"
-                  : "输入朋友发来的房间号后，即可点击右侧「加入房间」"}
-              </p>
+
+              <div className="lobby-divider" role="separator">
+                <span>{invitedRoom ? `已填入好友房号 ${invitedRoom}` : "或加入好友房间"}</span>
+              </div>
+
+              <div className="playhall-join-box">
+                <input
+                  className="input input-mono lobby-join-input"
+                  value={roomId}
+                  onChange={(e) => setRoomId(normalizeRoomCode(e.target.value))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") joinExisting();
+                  }}
+                  placeholder="输入房间号"
+                  aria-label="房间号"
+                  maxLength={6}
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary playhall-join-btn"
+                  onClick={joinExisting}
+                  disabled={!cleanName || !normalizeRoomCode(roomId) || busy !== null}
+                >
+                  {busy === "join" ? "正在加入…" : "加入房间"}
+                </button>
+              </div>
+
+              {error && (
+                <p className="lobby-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </section>
+          </main>
+        </div>
+      ) : (
+        <div className="lobby-home-page">
+          <div className="lobby-art-bg" aria-hidden="true" />
+          <div className="lobby-art-scrim" aria-hidden="true" />
+
+          <header className="lobby-topbar lobby-topbar--right">
+            {renderTopAccountBar()}
+          </header>
+
+          <main className="lobby-stage">
+            <ScaleEmblem />
+            <h1 className="lobby-hero-title">
+              <span className="lobby-hero-title-text" data-text="光阴对弈">
+                光阴对弈
+              </span>
+            </h1>
+            <div className="lobby-subtitle">TIME GAMBIT</div>
+            <p className="lobby-pitch">
+              四个时代，八轮下注。用有限的精力，押出你的一生。
+            </p>
+
+            {canShowResume && stored && (
+              <button
+                type="button"
+                className="lobby-resume-banner"
+                onClick={resumeSession}
+                disabled={busy !== null}
+              >
+                <div className="lobby-resume-banner-left">
+                  <span className="lobby-resume-pill">{resumeMetaText}</span>
+                  <strong>继续上次对局</strong>
+                  <em>{stored.playerName}</em>
+                </div>
+                <div className="lobby-resume-banner-right">
+                  <span className="lobby-resume-code">{stored.roomId}</span>
+                  <span aria-hidden>→</span>
+                </div>
+              </button>
             )}
 
+            <div className="lobby-quad-grid">
+              <button
+                type="button"
+                className="lobby-quad-tile is-primary"
+                onClick={() => navigateTo("play")}
+              >
+                <span className="lobby-quad-icon" aria-hidden>⚔️</span>
+                <span className="lobby-quad-label">开始对弈</span>
+              </button>
+
+              <button
+                type="button"
+                className="lobby-quad-tile"
+                onClick={() => openExhibition("exhibition")}
+              >
+                <span className="lobby-quad-icon" aria-hidden>🏛️</span>
+                <span className="lobby-quad-label">个人展馆</span>
+                {account && (
+                  <span className="lobby-quad-badge">
+                    {unlockedCount}/{TAG_CATALOG.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="lobby-quad-tile"
+                onClick={() => setTutorialOpen(true)}
+              >
+                <span className="lobby-quad-icon" aria-hidden>📖</span>
+                <span className="lobby-quad-label">玩法教程</span>
+              </button>
+
+              <button
+                type="button"
+                className="lobby-quad-tile"
+                onClick={() => setFeedbackOpen(true)}
+              >
+                <span className="lobby-quad-icon" aria-hidden>💬</span>
+                <span className="lobby-quad-label">玩家评价</span>
+              </button>
+            </div>
+
             {error && (
-              <p className="lobby-error" role="alert">
+              <p className="lobby-error lobby-home-error" role="alert">
                 {error}
               </p>
             )}
+          </main>
+        </div>
+      )}
 
-            <div className="lobby-footer-links">
-              <button type="button" onClick={() => setTutorialOpen(true)}>
-                玩法说明
-              </button>
-              <span aria-hidden>·</span>
-              <button type="button" onClick={() => setFeedbackOpen(true)}>
-                玩家评价
-              </button>
-              {hasStoredSession && (
-                <>
-                  <span aria-hidden>·</span>
-                  <button type="button" onClick={clearLocalSession}>
-                    清除本机记录
-                  </button>
-                </>
-              )}
-            </div>
-          </section>
-        </main>
-        <p className="lobby-footnote">无需下载 · 手机与电脑都能玩 · 无需主持人</p>
-      </div>
-      <RuleAgentChat />
       <FeedbackWall
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
@@ -437,7 +642,6 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
         notice={authNotice}
         onClose={() => {
           setAuthModalOpen(false);
-          setOpenHistoryAfterAuth(false);
         }}
         onAuthenticated={(acc, mode) => {
           setAccount(acc);
@@ -448,31 +652,15 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
               : `👋 欢迎回来，${acc.nickname}`,
             "success"
           );
-          if (openHistoryAfterAuth) {
-            setOpenHistoryAfterAuth(false);
-            setHistoryOpen(true);
-          }
         }}
         onLoggedOut={() => {
           setAccount(null);
         }}
       />
-      <PlayerExhibitionModal
-        open={historyOpen}
-        account={account}
-        tagImages={tagImages}
-        initialTab={exhibitionTab}
-        onAccountUpdated={(acc) => {
-          setAccount(acc);
-          setName((prev) => (prev.trim() ? prev : acc.nickname));
-        }}
-        onLoggedOut={() => setAccount(null)}
-        onClose={() => setHistoryOpen(false)}
-      />
       <ConfirmDialog
         open={logoutConfirmOpen}
         title="确认退出登录吗？"
-        message="退出后将切回游客模式，再次打开个人展馆或记录个人战绩需要重新登录。"
+        message="退出后将切回游客模式，再次记录战绩或佩戴招牌需要重新登录。"
         confirmText="确认退出"
         cancelText="暂不退出"
         danger

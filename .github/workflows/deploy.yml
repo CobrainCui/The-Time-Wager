@@ -98,7 +98,7 @@ jobs:
           grep -q playerStartGame /www/wwwroot/guangyinduidu.com/server/dist/network/socketHandlers.js
           grep -q playerRematch /www/wwwroot/guangyinduidu.com/server/dist/network/socketHandlers.js
           grep -rq playerStartGame /www/wwwroot/guangyinduidu.com/assets/
-          grep -rq '开始一局' /www/wwwroot/guangyinduidu.com/assets/
+          grep -rq '开始对弈' /www/wwwroot/guangyinduidu.com/assets/
 
           # 品牌名：光阴对弈（旧名不再出现在玩家入口）
           grep -q '光阴对弈' /www/wwwroot/guangyinduidu.com/index.html

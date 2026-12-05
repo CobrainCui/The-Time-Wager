@@ -281,7 +281,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
               icon: def.icon,
             }}
             tagImages={tagImages}
-            boxSize={68}
+            boxSize={88}
             locked={!unlocked}
           />
           <div style={{ flex: 1, minWidth: 0 }}>
