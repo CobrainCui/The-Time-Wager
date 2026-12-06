@@ -35,5 +35,8 @@
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.71.0",
     "vite": "^7.2.4"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   }
 }
