@@ -21,9 +21,26 @@ function formatTs(ts: number): string {
   });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 用户量统计：基于「全部账号」（不受搜索框影响） */
+function computeUserStats(all: AdminPlayerAccountItem[]) {
+  const now = Date.now();
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  return {
+    total: all.length,
+    newToday: all.filter((a) => a.createdAt >= todayStart.getTime()).length,
+    new7d: all.filter((a) => a.createdAt >= now - 7 * DAY_MS).length,
+    active7d: all.filter((a) => a.lastLoginAt >= now - 7 * DAY_MS).length,
+    played: all.filter((a) => a.gamesPlayed > 0).length,
+  };
+}
+
 export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<AdminPlayerAccountItem[]>([]);
+  const [allItems, setAllItems] = useState<AdminPlayerAccountItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminPlayerAccountItem | null>(null);
@@ -37,6 +54,7 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
     try {
       const list = await fetchAdminPlayerAccounts(q);
       setItems(list);
+      if (!q.trim()) setAllItems(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载失败");
     } finally {
@@ -48,7 +66,10 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
     let cancelled = false;
     fetchAdminPlayerAccounts("")
       .then((list) => {
-        if (!cancelled) setItems(list);
+        if (!cancelled) {
+          setItems(list);
+          setAllItems(list);
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载失败");
@@ -100,7 +121,7 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
               玩家账号管理
             </h1>
             <p style={{ margin: "0.25rem 0 0", color: "var(--color-text-muted)", fontSize: uiRem(0.85) }}>
-              无短信验证码场景下，可在玩家忘记密码时为其重置密码（共 {items.length} 个账号）
+              无短信验证码场景下，可在玩家忘记密码时为其重置密码
             </p>
           </div>
           <form
@@ -122,6 +143,46 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
             </button>
           </form>
         </div>
+
+        {(() => {
+          const s = computeUserStats(allItems);
+          const cards: { label: string; value: number; hint: string }[] = [
+            { label: "注册用户总数", value: s.total, hint: "累计注册账号（不含未登录的游客）" },
+            { label: "今日新增", value: s.newToday, hint: "今天 0 点起注册" },
+            { label: "近 7 天新增", value: s.new7d, hint: "最近 7 天注册" },
+            { label: "近 7 天活跃", value: s.active7d, hint: "最近 7 天登录过" },
+            { label: "玩过至少 1 局", value: s.played, hint: "有完赛记录的账号" },
+          ];
+          return (
+            <div
+              aria-label="用户量统计"
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(10rem, 1fr))",
+                gap: "0.75rem",
+                marginBottom: "1.25rem",
+              }}
+            >
+              {cards.map((c) => (
+                <div
+                  key={c.label}
+                  style={{
+                    background: "var(--color-bg-card)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: "0.85rem",
+                    padding: "0.8rem 1rem",
+                  }}
+                >
+                  <div style={{ fontSize: uiRem(0.8), color: "var(--color-text-muted)" }}>{c.label}</div>
+                  <div style={{ fontSize: uiRem(1.8), fontWeight: 900, color: "#fbbf24", fontFamily: "var(--font-mono)" }}>
+                    {c.value}
+                  </div>
+                  <div style={{ fontSize: uiRem(0.72), color: "var(--color-text-muted)" }}>{c.hint}</div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         {toast && (
           <div
