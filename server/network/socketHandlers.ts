@@ -24,6 +24,7 @@ import {
   PAUSABLE_PHASES,
   canPlayerControlPause,
   pauseGameByPlayer,
+  pauseGameOnAllHumansOffline,
   resumeGameByPlayer,
 } from "../state/gamePause.js";
 import {
@@ -347,6 +348,7 @@ function performLeaveGame(io: Server, socket: Socket): void {
       player.id
     );
     syncChatGroupsOnRosterChange(game);
+    syncPauseOnHumanOffline(game);
     // 最后一名未准备玩家退出后，阶段可能已经可以推进
     tryAdvancePhase(game);
   }
@@ -484,6 +486,20 @@ function leaveAllGameRooms(socket: Socket) {
   delete socket.data.gameRoomId;
 }
 
+function syncPauseOnHumanOffline(game: GameState): boolean {
+  const paused = pauseGameOnAllHumansOffline(game);
+  if (!paused.ok) return false;
+  appendSessionEvent(game, "game_pause", {
+    action: "pause",
+    reason: "all_humans_offline",
+    phase: game.phase,
+    globalRound: game.globalRound,
+    currentEra: game.currentEra,
+    roundInEra: game.roundInEra,
+  });
+  return true;
+}
+
 /** 主持认领座位后离房时，把该玩家标为离线并放开昵称 */
 function detachClaimedPlayer(socket: Socket): GameState | null {
   for (const game of Object.values(rooms)) {
@@ -502,6 +518,7 @@ function detachClaimedPlayer(socket: Socket): GameState | null {
       player.socketId = undefined;
     }
     syncEnergyAfterRosterChange(game);
+    syncPauseOnHumanOffline(game);
     return game;
   }
   return null;
@@ -874,12 +891,33 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     }
     game.lastActivityAt = Date.now();
     let autoResumed = false;
-    if (autoResume === true && typeof game.gamePausedAt === "number") {
+    let autoResumedReason: "explicit" | "all_humans_offline" | null = null;
+    if (typeof game.gamePausedAt === "number") {
       const humanCount = game.players.filter((p) => !isAiPlayer(p)).length;
-      if (humanCount <= 1 && canPlayerControlPause(game, player)) {
+      const wasOfflinePause = game.gamePausedReason === "all_humans_offline";
+      if (
+        (autoResume === true || wasOfflinePause) &&
+        humanCount <= 1 &&
+        canPlayerControlPause(game, player)
+      ) {
         const res = resumeGameByPlayer(game, player);
         if (res.ok) {
           autoResumed = true;
+          autoResumedReason = autoResume === true ? "explicit" : "all_humans_offline";
+          appendSessionEvent(
+            game,
+            "game_pause",
+            {
+              action: "resume",
+              reason: autoResumedReason,
+              pausedDeltaMs: res.pausedDeltaMs,
+              phase: game.phase,
+              globalRound: game.globalRound,
+              currentEra: game.currentEra,
+              roundInEra: game.roundInEra,
+            },
+            player.id
+          );
           tryAdvancePhase(game);
         }
       }
@@ -888,7 +926,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (autoResumed) {
       socket.emit("playerNotify", {
         type: "system_host",
-        message: "▶️ 已自动恢复上次对局",
+        message:
+          autoResumedReason === "all_humans_offline"
+            ? "▶️ 欢迎回来，系统已自动恢复对局"
+            : "▶️ 已自动恢复上次对局",
       });
     }
     armAutoHostStart(game);
@@ -978,6 +1019,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         presencePayload(game, "suspend_to_lobby", player.id),
         player.id
       );
+      syncPauseOnHumanOffline(game);
     }
     leaveAllGameRooms(socket);
     socket.emit("suspendedToLobby");
@@ -4110,6 +4152,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
           presencePayload(game, "disconnect", player.id),
           player.id
         );
+        syncPauseOnHumanOffline(game);
         tryAdvancePhase(game);
         broadcastUpdate(io, game);
       }
@@ -4129,6 +4172,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
           presencePayload(game, "disconnect", player.id),
           player.id
         );
+        syncPauseOnHumanOffline(game);
         tryAdvancePhase(game);
         broadcastUpdate(io, game);
       }

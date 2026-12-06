@@ -63,6 +63,8 @@ import {
   pruneSettledTransactions,
 } from "../util/pruneTransactions.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
+import { hasConnectedHuman, hasHumanSeat } from "../util/roomHumans.js";
+import { PAUSABLE_PHASES, pauseGameOnAllHumansOffline } from "../state/gamePause.js";
 import { broadcastUpdate } from "../network/broadcast.js";
 import { syncAutoAuctionDeadline } from "../host/autoHost.js";
 import { markAiPreflightOk } from "./aiPreflight.js";
@@ -910,6 +912,7 @@ async function triggerAiOpeningChat(
 /** 所有在线真人都已提前锁定投资时，立即结束谈判等待并唤醒 AI 提交投资。 */
 export function wakeAiOpeningWindowIfHumansReady(game: GameState, io: Server | null): boolean {
   if (game.isLabExperiment || !AI_BOT_ENABLED) return false;
+  if (typeof game.gamePausedAt === "number") return false;
   if (game.phase !== "INVESTMENT") return false;
   if (hasUnreadyConnectedHuman(game)) return false;
   const state = AI_ROOMS.get(game.roomId);
@@ -1282,6 +1285,7 @@ const DM_REPLY_MAX_PER_GAME = 80;
 
 function isChatPhaseAllowed(game: GameState): boolean {
   return (
+    typeof game.gamePausedAt !== "number" &&
     game.phase !== "ROOM_WAITING" &&
     game.phase !== "ERA_INTRO" &&
     game.phase !== "TUTORIAL" &&
@@ -2344,6 +2348,7 @@ async function runInvestmentTurn(
   io: Server | null
 ): Promise<boolean> {
   await politeDelay(1);
+  if (typeof game.gamePausedAt === "number") return false;
   if (!INVEST_PHASES.has(game.phase) || ai.ready) return false;
   if (!game.players.some((p) => p.id === ai.id)) return false;
   if (
@@ -2356,6 +2361,7 @@ async function runInvestmentTurn(
     const perSlot = Math.floor((maxStagger * Math.min(slotBase, 4)) / 5);
     const jitter = randomBetween(0, Math.max(100, Math.floor(maxStagger / 4)));
     await sleep(Math.min(maxStagger, perSlot + jitter));
+    if (typeof game.gamePausedAt === "number") return false;
     if (!INVEST_PHASES.has(game.phase) || ai.ready) return false;
     if (!game.players.some((p) => p.id === ai.id)) return false;
   }
@@ -2365,6 +2371,7 @@ async function runInvestmentTurn(
   try {
     const snapSig = investmentContextSignature(game, ai);
     let decision = await decideInvestmentPlan(game, ai, profile, state);
+    if (typeof game.gamePausedAt === "number") return false;
     if (!game.players.some((p) => p.id === ai.id)) return false;
 
     // 思考中途若收到新私信/转账/群聊/摸鱼/公开动态且剩余时间充足，刷新一次基于最新局面的决策（每轮最多 1 次）
@@ -2383,6 +2390,7 @@ async function runInvestmentTurn(
       state.contextRefreshCount.set(ai.id, refreshes + 1);
       logDebug(`invest refresh ${ai.name}: context updated while thinking`);
       const refreshed = await decideInvestmentPlan(game, ai, profile, state);
+      if (typeof game.gamePausedAt === "number") return false;
       if (refreshed.plan) decision = refreshed;
       if (!game.players.some((p) => p.id === ai.id)) return false;
     }
@@ -2393,6 +2401,7 @@ async function runInvestmentTurn(
       recordAiFailure(game, ai, io, failure ?? "模型决策失败", "model_error");
       return false;
     }
+    if (typeof game.gamePausedAt === "number") return false;
     applyCrisisProtocol(game, plan);
     if (!INVEST_PHASES.has(game.phase) || ai.ready) return false;
 
@@ -2627,7 +2636,7 @@ async function runAuctionTurn(
     const lotSignal = getAuctionLotSignal(state, lotKey);
 
     try {
-      if (lotSignal.aborted || game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
+      if (typeof game.gamePausedAt === "number" || lotSignal.aborted || game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
       const leadingNow = getLeadingBidOnFocus(game);
       if (leadingNow?.playerId === ai.id) {
         lot.doneSignature = auctionSignature(game);
@@ -2636,7 +2645,7 @@ async function runAuctionTurn(
 
       const decisionSignature = auctionSignature(game);
       const decided = await decideAuctionPlan(game, ai, profile, state, lotSignal);
-      if (lotSignal.aborted || !game.players.some((p) => p.id === ai.id)) return false;
+      if (typeof game.gamePausedAt === "number" || lotSignal.aborted || !game.players.some((p) => p.id === ai.id)) return false;
       if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
 
       if (!decided.plan) {
@@ -2668,8 +2677,8 @@ async function runAuctionTurn(
       }
       const plan = decided.plan;
       return await enqueueAuctionRoomStep(game.roomId, async () => {
-        // 排队期间局面可能已变（落槌、换拍品、别人加价），这里按最新状态重新校验
-        if (lotSignal.aborted || !AI_ROOMS.has(game.roomId)) return false;
+        // 排队期间局面可能已变（落槌、换拍品、别人加价、对局暂停），这里按最新状态重新校验
+        if (typeof game.gamePausedAt === "number" || lotSignal.aborted || !AI_ROOMS.has(game.roomId)) return false;
         if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
         lot.decisions += 1;
         logDebug(
@@ -2849,7 +2858,13 @@ export async function ensureAiCommunityNaming(
   io: Server | null
 ): Promise<boolean> {
   if (game.isLabExperiment) return false;
+  if (typeof game.gamePausedAt === "number") return false;
   if (!AI_BOT_ENABLED) return false;
+  if (hasHumanSeat(game) && !hasConnectedHuman(game)) {
+    const paused = pauseGameOnAllHumansOffline(game);
+    if (paused.ok && io) broadcastUpdate(io, game);
+    return false;
+  }
   if (game.phase !== "COMMUNITY_NAMING" || game.communityName) return false;
   const namer = getCommunityNamer(game);
   if (!namer || !isAiPlayer(namer)) return false;
@@ -2927,6 +2942,7 @@ export async function ensureAiCommunityNaming(
       name = sanitizeCommunityName(chooseCommunityName(game, namer));
     }
     if (!name) name = sanitizeCommunityName(`社区-${game.roomId}`) || "未命名社区";
+    if (typeof game.gamePausedAt === "number") return false;
     if (game.phase === "COMMUNITY_NAMING" && !game.communityName) {
       game.logs.push(`🤖 ${namer.name} 为社区命名：${name}`);
       void finalizeCommunityName(io, game, name, "ai");
@@ -2946,6 +2962,11 @@ export async function handleAIPhase(game: GameState, io: Server | null): Promise
   if (game.isLabExperiment) return;
   if (typeof game.gamePausedAt === "number") return;
   if (!AI_BOT_ENABLED) return;
+  if (hasHumanSeat(game) && !hasConnectedHuman(game) && PAUSABLE_PHASES.has(game.phase)) {
+    const paused = pauseGameOnAllHumansOffline(game);
+    if (paused.ok && io) broadcastUpdate(io, game);
+    return;
+  }
   try {
     await handleAIPhaseInner(game, io);
   } catch (error) {
@@ -2976,6 +2997,7 @@ async function handleAIPhaseInner(game: GameState, io: Server | null): Promise<v
   logDebug(`handleAIPhase phase=${game.phase} ai=${ais.length}`);
 
   for (;;) {
+    if (typeof game.gamePausedAt === "number") break;
     const turns: Promise<boolean>[] = [];
     for (const ai of ais) {
       if (isDone(game, ai, state)) continue;
@@ -2991,10 +3013,11 @@ async function handleAIPhaseInner(game: GameState, io: Server | null): Promise<v
     if (turns.length === 0) break;
     await Promise.allSettled(turns);
     actedAny = true;
+    if (typeof game.gamePausedAt === "number") break;
     if (game.phase !== phaseAtStart) break;
   }
 
-  if (!actedAny) return;
+  if (!actedAny || typeof game.gamePausedAt === "number") return;
 
   tryAdvancePhase(game);
 }
@@ -3003,6 +3026,11 @@ export function ensureAiProgress(game: GameState, io: Server | null): boolean {
   if (game.isLabExperiment) return false;
   if (typeof game.gamePausedAt === "number") return false;
   if (!AI_BOT_ENABLED) return false;
+  if (hasHumanSeat(game) && !hasConnectedHuman(game) && PAUSABLE_PHASES.has(game.phase)) {
+    const paused = pauseGameOnAllHumansOffline(game);
+    if (paused.ok && io) broadcastUpdate(io, game);
+    return paused.ok;
+  }
   try {
     return ensureAiProgressInner(game, io);
   } catch (error) {

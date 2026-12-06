@@ -33,7 +33,8 @@ import { clearActionDeadline } from "../state/actionDeadline.js";
 import { AI_CONFIG } from "../ai/aiConfig.js";
 import { broadcastUpdate } from "../network/broadcast.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
-import { hasConnectedHuman } from "../util/roomHumans.js";
+import { hasConnectedHuman, hasHumanSeat } from "../util/roomHumans.js";
+import { PAUSABLE_PHASES, pauseGameOnAllHumansOffline } from "../state/gamePause.js";
 
 interface AutoRoomState {
   phaseKey: string;
@@ -243,6 +244,7 @@ function autoLottery(game: GameState, io: Server | null, now: number): boolean {
  * - 在出价发生或定时检查时调用；若 autoHostNextActionAt 发生变化则返回 true，便于立即广播同步前后端倒计时。
  */
 export function syncAutoAuctionDeadline(game: GameState, now = Date.now()): boolean {
+  if (typeof game.gamePausedAt === "number") return false;
   if (!game.autoHostEnabled || game.phase !== "AUCTION") return false;
   const focus = game.auctionFocusCardId;
   if (!focus) {
@@ -406,6 +408,14 @@ export function ensureAutoHost(
 ): boolean {
   if (game.isLabExperiment) return false;
   if (typeof game.gamePausedAt === "number") return false;
+  if (hasHumanSeat(game) && !hasConnectedHuman(game) && PAUSABLE_PHASES.has(game.phase)) {
+    const paused = pauseGameOnAllHumansOffline(game, now);
+    if (paused.ok) {
+      if (io) broadcastUpdate(io, game);
+      return true;
+    }
+    return false;
+  }
   if (!game.autoHostEnabled) {
     if (game.autoStartAt != null || game.autoHostNextActionAt != null) {
       game.autoStartAt = undefined;

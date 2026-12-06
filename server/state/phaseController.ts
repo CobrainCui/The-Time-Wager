@@ -9,7 +9,8 @@ import { settlePhase } from "../logic/projectSettlement.js";
 import { settleAllPendingLotteryOffers } from "../logic/lotteryDraw.js";
 import { clearAdminProjectAdjustState } from "../logic/adminProjectAdjust.js";
 import { ensureProjectsDrawnForEra, stripExpiredRiskProjects, updateEraCard } from "../state/gameEra.js";
-import { hasConnectedHuman } from "../util/roomHumans.js";
+import { hasConnectedHuman, hasHumanSeat } from "../util/roomHumans.js";
+import { pauseGameOnAllHumansOffline } from "./gamePause.js";
 import { AI_BOT_ENABLED } from "../config/features.js";
 import { beginAuctionSession } from "../logic/auctionCards.js";
 import { ensureSessionStarted, recordPhaseChange } from "./sessionTelemetry.js";
@@ -26,6 +27,10 @@ export function tryAdvancePhase(game: GameState) {
   const initialPhase = game.phase;
   if (game.phase === "ROOM_WAITING") return;
   if (typeof game.gamePausedAt === "number") return;
+  if (!game.isLabExperiment && hasHumanSeat(game) && !hasConnectedHuman(game)) {
+    pauseGameOnAllHumansOffline(game);
+    return;
+  }
   
   // 1. ERA_INTRO -> INVESTMENT（含道具操作；不再经「进入讨论」闸门）
   if (game.phase === "ERA_INTRO") {

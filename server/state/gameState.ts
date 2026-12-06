@@ -728,10 +728,11 @@ export interface GameState {
   aiFailures?: Record<string, AiAgentFailure>;
   /** 投资倒计时是否因 AI 故障被系统暂停（管理员恢复后自动继续） */
   aiDeadlinePaused?: boolean;
-  /** 对局暂停时间戳（由房主或在线真人玩家主动暂停；有值时倒计时、自动推进与 AI 均冻结） */
+  /** 对局暂停时间戳（由房主/在场真人手动暂停，或真人全员离线时由系统自动暂停） */
   gamePausedAt?: number;
   gamePausedByPlayerId?: string;
   gamePausedByName?: string;
+  gamePausedReason?: "manual" | "all_humans_offline";
   /** 仅服务端内部标记：本次对局暂停是否顺带冻结了投资倒计时（恢复时仅在这种情况下自动续表） */
   gamePausedFrozeInvestmentTimer?: boolean;
   /** 仅服务端内部标记：最近一次玩家活动或暂存时间，用于延长暂停/断线房间 TTL */
@@ -842,6 +843,7 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
     gamePausedAt: undefined,
     gamePausedByPlayerId: undefined,
     gamePausedByName: undefined,
+    gamePausedReason: undefined,
     gamePausedFrozeInvestmentTimer: undefined,
     lastActivityAt: Date.now(),
     tutorialStep: 0,
@@ -963,6 +965,7 @@ export function resetGameSession(game: GameState): void {
   game.gamePausedAt = undefined;
   game.gamePausedByPlayerId = undefined;
   game.gamePausedByName = undefined;
+  game.gamePausedReason = undefined;
   game.gamePausedFrozeInvestmentTimer = undefined;
   game.lastActivityAt = Date.now();
   game.buffPhaseEndsAt = undefined;

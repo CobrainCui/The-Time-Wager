@@ -128,7 +128,15 @@ const GamePausedOverlay: React.FC<{
           第 {game.currentEra} 时代 · 第 {game.globalRound} 轮 · {phaseLabel}
         </h2>
         <p className="game-paused-sub">
-          由 <strong>{game.gamePausedByName || "房主"}</strong> 暂停；所有倒计时与 AI 推演已冻结，当前进度已保留在房间 <code>{game.roomId}</code>。
+          {game.gamePausedReason === "all_humans_offline" ? (
+            <>
+              由于所有真人玩家已离线，系统已自动暂停；所有倒计时与 AI 推演已冻结，当前进度已保留在房间 <code>{game.roomId}</code>。
+            </>
+          ) : (
+            <>
+              由 <strong>{game.gamePausedByName || "房主"}</strong> 暂停；所有倒计时与 AI 推演已冻结，当前进度已保留在房间 <code>{game.roomId}</code>。
+            </>
+          )}
         </p>
 
         {humans.length > 1 && (

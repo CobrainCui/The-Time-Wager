@@ -429,6 +429,7 @@ export interface GameState {
   gamePausedAt?: number;
   gamePausedByPlayerId?: string;
   gamePausedByName?: string;
+  gamePausedReason?: "manual" | "all_humans_offline";
   buffPhaseEndsAt?: number;
   /** 与 investmentEndsAt 同包下发，用于校正倒计时 */
   serverNow?: number;
