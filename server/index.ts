@@ -183,16 +183,17 @@ function ipLimit(limit: number, windowMs: number, tag: string): express.RequestH
   };
 }
 
-app.use("/api", ipLimit(120, 60_000, "api"));
-const uploadLimit = ipLimit(20, 60_000, "upload");
-const exportLimit = ipLimit(10, 60_000, "export");
-const feedbackGetLimit = ipLimit(60, 60_000, "feedback-get");
-const feedbackPostLimit = ipLimit(5, 10 * 60_000, "feedback-post");
-const feedbackEditLimit = ipLimit(15, 10 * 60_000, "feedback-edit");
-const feedbackVoteLimit = ipLimit(60, 60_000, "feedback-vote");
-const issuePostLimit = ipLimit(6, 10 * 60_000, "issue-post");
-const playerAuthLimit = ipLimit(20, 10 * 60_000, "player-auth");
-const playerApiLimit = ipLimit(60, 60_000, "player-api");
+// 校园网/线下聚会多设备常共享同一出口 IP，放宽同 IP 频率阈值避免正常使用被误拦
+app.use("/api", ipLimit(1200, 60_000, "api"));
+const uploadLimit = ipLimit(60, 60_000, "upload");
+const exportLimit = ipLimit(30, 60_000, "export");
+const feedbackGetLimit = ipLimit(600, 60_000, "feedback-get");
+const feedbackPostLimit = ipLimit(80, 10 * 60_000, "feedback-post");
+const feedbackEditLimit = ipLimit(100, 10 * 60_000, "feedback-edit");
+const feedbackVoteLimit = ipLimit(400, 60_000, "feedback-vote");
+const issuePostLimit = ipLimit(80, 10 * 60_000, "issue-post");
+const playerAuthLimit = ipLimit(200, 10 * 60_000, "player-auth");
+const playerApiLimit = ipLimit(600, 60_000, "player-api");
 
 function extractBearerToken(req: express.Request): string | undefined {
   const auth = req.headers.authorization;
@@ -740,7 +741,7 @@ app.get("/api/rule-agent/health", (_req, res) => {
   res.json({ configured: isRuleAgentConfigured(), enabled: isRuleAgentEnabled() });
 });
 
-const ruleAgentLimit = ipLimit(12, 60_000, "rule-agent");
+const ruleAgentLimit = ipLimit(120, 60_000, "rule-agent");
 app.post("/api/rule-agent/chat", express.json({ limit: "64kb" }), ruleAgentLimit, async (req, res) => {
   if (!isRuleAgentEnabled()) {
     res.status(404).json({ error: "规则助手未开启" });
@@ -1144,7 +1145,7 @@ io.on("connection", (socket) => {
 /**
  * 全局 Tick
  */
-const EMPTY_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const INVESTMENT_CLOCK_SYNC_MS = 15_000;
 let lastRoomSweepAt = 0;
 const investmentClockSyncAt = new Map<string, number>();
@@ -1200,7 +1201,7 @@ setInterval(() => {
     if (hasOnlineHuman) continue;
     const ttl =
       game.phase === "GAME_OVER"
-        ? 30 * 60_000
+        ? 10 * 60_000
         : game.phase === "ROOM_WAITING"
           ? EMPTY_ROOM_TTL_MS
           : 6 * 60 * 60_000;

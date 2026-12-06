@@ -35,8 +35,11 @@ export interface ReplayPlayerMetrics {
   socialRank: string | null;
   socialRankReason: string;
   socialScore?: number | null;
+  socialPresenceScore?: number | null;
   socialObjectiveScore?: number | null;
   socialChatScore?: number | null;
+  socialGoodwill?: number | null;
+  socialScheming?: number | null;
   uniquePartners?: number;
   reciprocalPartners?: number;
   tokensUsed: number;

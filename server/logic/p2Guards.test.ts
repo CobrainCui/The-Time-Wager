@@ -4,11 +4,12 @@ import { createInitialGame } from "../state/gameState.js";
 import { resetRateLimits } from "../util/rateLimit.js";
 import {
   MAX_ROOMS_PER_IP,
+  ROOM_CREATE_LIMIT,
   canCreateRoom,
 } from "./roomCreatePolicy.js";
 
 describe("room create IP gates", () => {
-  it("rejects the 4th concurrent room from the same IP", () => {
+  it("rejects creating beyond MAX_ROOMS_PER_IP concurrent rooms from the same IP", () => {
     resetRateLimits();
     const rooms: Record<string, ReturnType<typeof createInitialGame>> = {};
     const ip = "203.0.113.10";
@@ -46,14 +47,14 @@ describe("room create IP gates", () => {
     assert.ok(rooms["existing"]);
   });
 
-  it("rejects a 4th create in the same window even with no live rooms", () => {
+  it("rejects creating beyond ROOM_CREATE_LIMIT in the same window even with no live rooms", () => {
     resetRateLimits();
     const rooms = {};
     const ip = "198.51.100.7";
     const now = 3_000_000;
-    assert.equal(canCreateRoom(rooms, ip, now).ok, true);
-    assert.equal(canCreateRoom(rooms, ip, now).ok, true);
-    assert.equal(canCreateRoom(rooms, ip, now).ok, true);
+    for (let i = 0; i < ROOM_CREATE_LIMIT; i++) {
+      assert.equal(canCreateRoom(rooms, ip, now).ok, true);
+    }
     assert.equal(canCreateRoom(rooms, ip, now).ok, false);
   });
 });

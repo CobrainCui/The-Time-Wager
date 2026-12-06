@@ -6,7 +6,7 @@ import {
   resolveTagDisplayName,
   tierLabel,
 } from "../config/tagCatalog";
-import { getTagCustomImageSrc } from "../utils/gameImageDisplay";
+import { getTagCustomImageSrc, getTagDefaultImageSrc } from "../utils/gameImageDisplay";
 import type { AwardedPlayerTag, EquippedTagView, TagCategory } from "../types";
 
 export interface TagBadgeVisualInput {
@@ -34,10 +34,17 @@ export const TagIconArtwork: React.FC<{
   boxSize?: number;
   locked?: boolean;
 }> = ({ tag, tagImages, boxSize = 20, locked = false }) => {
-  const customSrc = getTagCustomImageSrc(tag.id, tagImages);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const showCustom = Boolean(customSrc) && failedSrc !== customSrc;
-  const radius = tag.category === "serious" ? Math.max(4, Math.round(boxSize * 0.16)) : Math.round(boxSize * 0.34);
+  const primarySrc = getTagCustomImageSrc(tag.id, tagImages);
+  const defaultSrc = getTagDefaultImageSrc(tag.id);
+  const [failedSrcs, setFailedSrcs] = useState<string[]>([]);
+  const candidateSrc =
+    primarySrc && !failedSrcs.includes(primarySrc)
+      ? primarySrc
+      : !failedSrcs.includes(defaultSrc)
+        ? defaultSrc
+        : null;
+  const showArtwork = Boolean(candidateSrc);
+  const radius = tag.category === "serious" ? Math.max(4, Math.round(boxSize * 0.16)) : Math.round(boxSize * 0.28);
 
   return (
     <span
@@ -51,18 +58,20 @@ export const TagIconArtwork: React.FC<{
         justifyContent: "center",
         flexShrink: 0,
         overflow: "hidden",
-        background: showCustom ? "rgba(15, 23, 42, 0.72)" : `${tag.color}22`,
+        background: showArtwork ? "rgba(15, 23, 42, 0.8)" : `${tag.color}22`,
         border: `1px solid ${tag.color}66`,
         fontSize: Math.max(11, Math.round(boxSize * 0.62)),
         lineHeight: 1,
       }}
     >
-      {showCustom && customSrc ? (
+      {showArtwork && candidateSrc ? (
         <img
-          src={customSrc}
+          src={candidateSrc}
           alt={tag.displayName}
           style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-          onError={() => setFailedSrc(customSrc)}
+          onError={() =>
+            setFailedSrcs((prev) => (prev.includes(candidateSrc) ? prev : [...prev, candidateSrc]))
+          }
         />
       ) : (
         <span aria-hidden="true">{tag.icon}</span>
@@ -81,7 +90,7 @@ export const PlayerTagBadge: React.FC<PlayerTagBadgeProps> = ({
 }) => {
   const tierSuffix =
     tag.category === "fun" && tag.tier && tag.tier >= 2 ? `·${tierLabel(tag.tier)}` : "";
-  const iconBox = size === "xs" ? 15 : size === "md" ? 22 : 18;
+  const iconBox = size === "xs" ? 18 : size === "md" ? 26 : 21;
   const fontSize = size === "xs" ? "0.68rem" : size === "md" ? "0.84rem" : "0.74rem";
   const padding = size === "xs" ? "0.12rem 0.42rem" : size === "md" ? "0.28rem 0.65rem" : "0.18rem 0.52rem";
 

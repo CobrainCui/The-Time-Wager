@@ -402,7 +402,8 @@ export function computeChatManipulationBonus(
   chatEval: SocialChatEvaluation | undefined
 ): number {
   if (!chatEval || chatEval.source !== "llm") return 0;
-  const manipPart = Math.max(0, (chatEval.manipulation - 30) / 70) * 10;
+  const schemingVal = chatEval.scheming ?? chatEval.manipulation;
+  const manipPart = Math.max(0, (schemingVal - 30) / 70) * 10;
   const inconsistencyPart = Math.min(
     5,
     Math.max(0, player.speechInconsistencyCount ?? 0) * 1.8
@@ -429,10 +430,16 @@ export function computeFusedSocialEvaluation(
 
   // 管理员手动评定具有最高覆盖权
   if (player.socialRankSource === "admin" && player.socialRank) {
+    const adminScore = rankToLegacyScore(player.socialRank);
     return {
-      totalScore: rankToLegacyScore(player.socialRank),
+      totalScore: adminScore,
       objectiveScore: obj.objectiveScore,
       chatScore: chatEval ? chatEval.chatQualityScore : null,
+      socialPresenceScore: adminScore,
+      goodwillScore: chatEval ? (chatEval.goodwill ?? chatEval.coordination) : null,
+      schemingScore: chatEval ? (chatEval.scheming ?? chatEval.manipulation) : null,
+      socialStyleAxis: null,
+      isDualSocialStyle: false,
       publicMessages: obj.publicMessages,
       customGroupMessages: obj.customGroupMessages,
       privateMessages: obj.privateMessages,
@@ -457,10 +464,16 @@ export function computeFusedSocialEvaluation(
     player.socialRankSource !== "auto" &&
     game.players.length <= 1
   ) {
+    const legacyScore = rankToLegacyScore(player.socialRank);
     return {
-      totalScore: rankToLegacyScore(player.socialRank),
+      totalScore: legacyScore,
       objectiveScore: 0,
       chatScore: null,
+      socialPresenceScore: legacyScore,
+      goodwillScore: null,
+      schemingScore: null,
+      socialStyleAxis: null,
+      isDualSocialStyle: false,
       publicMessages: 0,
       customGroupMessages: 0,
       privateMessages: 0,
@@ -483,6 +496,7 @@ export function computeFusedSocialEvaluation(
     obj.objectiveScore > 0 || (hasChatScore && chatEval!.sampleCount > 0);
 
   let totalScore = 0;
+  let socialPresenceScore = 0;
   if (hasAnyInteraction) {
     if (hasChatScore) {
       totalScore = Math.min(
@@ -495,12 +509,38 @@ export function computeFusedSocialEvaluation(
           )
         )
       );
+      const influenceVal = chatEval!.influence ?? chatEval!.chatQualityScore;
+      socialPresenceScore = Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round(
+            obj.objectiveScore * AnalysisWeights.w_social_objective +
+              influenceVal * AnalysisWeights.w_social_chat
+          )
+        )
+      );
     } else if (obj.objectiveScore > 0) {
       totalScore = obj.objectiveScore;
+      socialPresenceScore = obj.objectiveScore;
     }
   }
 
-  // 跨人联结与可信度硬门槛（防大厅刷屏或骗人拿桥梁）
+  const hasSpeechForStyle = hasChatScore && chatEval!.sampleCount > 0;
+  const goodwillScore = hasSpeechForStyle
+    ? Math.max(0, Math.min(100, Math.round(chatEval!.goodwill ?? chatEval!.coordination)))
+    : null;
+  const schemingScore = hasSpeechForStyle
+    ? Math.max(0, Math.min(100, Math.round(chatEval!.scheming ?? chatEval!.manipulation)))
+    : null;
+  const socialStyleAxis =
+    goodwillScore != null && schemingScore != null
+      ? Math.max(0, Math.min(100, Math.round(50 + (schemingScore - goodwillScore) * 0.5)))
+      : null;
+  const isDualSocialStyle =
+    goodwillScore != null && schemingScore != null && goodwillScore >= 60 && schemingScore >= 60;
+
+  // 跨人联结与善良可信硬门槛（桥梁架构师保持偏善良底色；攻心设局高手拥有高社交存在感但不拿桥梁）
   const maxPeers = Math.max(0, game.players.length - 1);
   const minPartnersRequired = Math.min(2, maxPeers);
   const hasRealNetwork =
@@ -512,9 +552,17 @@ export function computeFusedSocialEvaluation(
 
   const llmCredible =
     chatEval?.source !== "llm" ||
-    (chatEval.trustworthiness >= 50 &&
-      (player.speechInconsistencyCount ?? 0) <= 2 &&
-      chatEval.manipulation < 65);
+    (() => {
+      const g = chatEval.goodwill ?? chatEval.coordination;
+      const s = chatEval.scheming ?? chatEval.manipulation;
+      return (
+        g >= 60 &&
+        g >= s + 15 &&
+        s < 55 &&
+        chatEval.trustworthiness >= 50 &&
+        (player.speechInconsistencyCount ?? 0) <= 2
+      );
+    })();
 
   const bridgeEligible =
     totalScore >= FateSketchThresholds.bridgeSocialMin &&
@@ -525,6 +573,11 @@ export function computeFusedSocialEvaluation(
     totalScore,
     objectiveScore: obj.objectiveScore,
     chatScore: hasChatScore ? chatEval!.chatQualityScore : null,
+    socialPresenceScore,
+    goodwillScore,
+    schemingScore,
+    socialStyleAxis,
+    isDualSocialStyle,
     publicMessages: obj.publicMessages,
     customGroupMessages: obj.customGroupMessages,
     privateMessages: obj.privateMessages,
@@ -546,15 +599,16 @@ export function deriveAutoSocialRank(
   breakdown: SocialBreakdown,
   chatEval?: SocialChatEvaluation
 ): SocialRank {
+  const schemingVal = chatEval?.scheming ?? chatEval?.manipulation ?? 0;
   if (
     chatEval?.source === "llm" &&
-    (chatEval.manipulation >= 75 || chatEval.chatQualityScore <= 22)
+    (schemingVal >= 75 || chatEval.chatQualityScore <= 22)
   ) {
     return "E";
   }
   if (
     chatEval?.source === "llm" &&
-    (chatEval.manipulation >= 55 || chatEval.chatQualityScore <= 38)
+    (schemingVal >= 55 || chatEval.chatQualityScore <= 38)
   ) {
     return "D";
   }

@@ -45,8 +45,11 @@ export interface ReplayPlayerMetrics {
   socialRank: string | null;
   socialRankReason: string;
   socialScore?: number | null;
+  socialPresenceScore?: number | null;
   socialObjectiveScore?: number | null;
   socialChatScore?: number | null;
+  socialGoodwill?: number | null;
+  socialScheming?: number | null;
   uniquePartners?: number;
   reciprocalPartners?: number;
   tokensUsed: number;
@@ -876,10 +879,18 @@ export function buildProductSessionReplay(
           : typeof socialScoreVal === "number"
             ? Math.round(socialScoreVal)
             : null,
+      socialPresenceScore:
+        typeof sb?.socialPresenceScore === "number"
+          ? Math.round(sb.socialPresenceScore)
+          : null,
       socialObjectiveScore:
         typeof sb?.objectiveScore === "number" ? Math.round(sb.objectiveScore) : null,
       socialChatScore:
         typeof sb?.chatScore === "number" ? Math.round(sb.chatScore) : null,
+      socialGoodwill:
+        typeof sb?.goodwillScore === "number" ? Math.round(sb.goodwillScore) : null,
+      socialScheming:
+        typeof sb?.schemingScore === "number" ? Math.round(sb.schemingScore) : null,
       uniquePartners: typeof sb?.uniquePartners === "number" ? sb.uniquePartners : undefined,
       reciprocalPartners:
         typeof sb?.reciprocalPartners === "number" ? sb.reciprocalPartners : undefined,
@@ -1467,8 +1478,11 @@ function mapLabPlayerMetrics(
   extra?: {
     fatePersona?: string;
     socialScore?: number | null;
+    socialPresenceScore?: number | null;
     socialObjectiveScore?: number | null;
     socialChatScore?: number | null;
+    socialGoodwill?: number | null;
+    socialScheming?: number | null;
     uniquePartners?: number;
     reciprocalPartners?: number;
   }
@@ -1486,8 +1500,11 @@ function mapLabPlayerMetrics(
     socialRank: m.socialRank,
     socialRankReason: m.socialRankReason,
     socialScore: extra?.socialScore ?? null,
+    socialPresenceScore: extra?.socialPresenceScore ?? null,
     socialObjectiveScore: extra?.socialObjectiveScore ?? null,
     socialChatScore: extra?.socialChatScore ?? null,
+    socialGoodwill: extra?.socialGoodwill ?? null,
+    socialScheming: extra?.socialScheming ?? null,
     uniquePartners: extra?.uniquePartners,
     reciprocalPartners: extra?.reciprocalPartners,
     tokensUsed: m.tokensUsed,
@@ -1612,8 +1629,11 @@ export function buildLabSessionReplay(session: LabSessionRecord): SessionReplayR
         scores?: { socialConnection?: number };
         socialBreakdown?: {
           totalScore?: number;
+          socialPresenceScore?: number;
           objectiveScore?: number;
           chatScore?: number | null;
+          goodwillScore?: number | null;
+          schemingScore?: number | null;
           uniquePartners?: number;
           reciprocalPartners?: number;
         };
@@ -1629,10 +1649,18 @@ export function buildLabSessionReplay(session: LabSessionRecord): SessionReplayR
           : typeof scScore === "number"
             ? Math.round(scScore)
             : null,
+      socialPresenceScore:
+        typeof sb?.socialPresenceScore === "number"
+          ? Math.round(sb.socialPresenceScore)
+          : null,
       socialObjectiveScore:
         typeof sb?.objectiveScore === "number" ? Math.round(sb.objectiveScore) : null,
       socialChatScore:
         typeof sb?.chatScore === "number" ? Math.round(sb.chatScore) : null,
+      socialGoodwill:
+        typeof sb?.goodwillScore === "number" ? Math.round(sb.goodwillScore) : null,
+      socialScheming:
+        typeof sb?.schemingScore === "number" ? Math.round(sb.schemingScore) : null,
       uniquePartners: typeof sb?.uniquePartners === "number" ? sb.uniquePartners : undefined,
       reciprocalPartners:
         typeof sb?.reciprocalPartners === "number" ? sb.reciprocalPartners : undefined,

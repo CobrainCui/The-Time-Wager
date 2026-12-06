@@ -280,6 +280,12 @@ export interface SocialChatEvaluation {
   trustworthiness: number;
   manipulation: number;
   chatQualityScore: number;
+  /** 社交影响力（不因攻心设局扣分，反映用沟通撬动牌局的强度） */
+  influence?: number;
+  /** 真诚共赢与可信协作程度 */
+  goodwill?: number;
+  /** 攻心设局 / 诈唬 / 误导 / 施压程度 */
+  scheming?: number;
   sampleCount: number;
   source: "llm" | "mock" | "none" | "fallback";
 }
@@ -288,6 +294,16 @@ export interface SocialBreakdown {
   totalScore: number;
   objectiveScore: number;
   chatScore: number | null;
+  /** 社交存在感 0–100（独行实干 ↔ 全场穿梭，含攻心设局影响力） */
+  socialPresenceScore?: number;
+  /** 真诚共赢分 0–100 */
+  goodwillScore?: number | null;
+  /** 攻心设局分 0–100 */
+  schemingScore?: number | null;
+  /** 社交风格轴 0–100（0=真诚共赢, 50=务实均衡, 100=攻心设局；无发言为 null） */
+  socialStyleAxis?: number | null;
+  /** 是否同时高共赢且高设局（双面操盘） */
+  isDualSocialStyle?: boolean;
   publicMessages: number;
   customGroupMessages: number;
   privateMessages: number;

@@ -71,6 +71,24 @@ if (fs.existsSync(buffsDir)) {
   }
 }
 
+const tagTs = fs.readFileSync(path.join(root, "frontend", "src", "config", "tagCatalog.ts"), "utf8");
+const tagRe = /id:\s*"(tag_[a-z0-9_]+)"/g;
+const tagIds = new Set();
+while ((m = tagRe.exec(tagTs))) {
+  tagIds.add(m[1]);
+  requireFile(path.join("tags", `${m[1]}.png`));
+}
+const tagsDir = path.join(images, "tags");
+if (fs.existsSync(tagsDir)) {
+  for (const f of fs.readdirSync(tagsDir)) {
+    if (!f.toLowerCase().endsWith(".png")) continue;
+    const id = f.replace(/\.png$/i, "");
+    if (!tagIds.has(id)) {
+      missing.push(`tags/${f} (id not in tagCatalog.ts)`);
+    }
+  }
+}
+
 if (missing.length) {
   console.error("verify-bundled-images: missing files under frontend/public/images:\n" + missing.map((x) => `  - ${x}`).join("\n"));
   process.exit(1);
@@ -84,6 +102,7 @@ console.log(
       projects: projectIds.size,
       personas: PERSONA_SLUGS.length,
       buffs: buffIds.size,
+      tags: tagIds.size,
     },
     null,
     2,

@@ -96,7 +96,7 @@ export const GUEST_BLOCK_IP_COOLDOWN_MS = 600_000;
 export const INVITE_TTL_MS = 60_000;
 export const MAX_PENDING_INVITES_PER_RECIPIENT = 3;
 export const MAX_PENDING_INVITES_PER_ROOM = 8;
-export const MAX_VISIBLE_PLAYERS_SNAPSHOT = 100;
+export const MAX_VISIBLE_PLAYERS_SNAPSHOT = 300;
 const MAX_HUMAN_SEATS = 6;
 
 const STATUS_PRIORITY: Record<OnlineStatus, number> = {

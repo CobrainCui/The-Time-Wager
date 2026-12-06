@@ -99,6 +99,11 @@ export interface SocialBreakdown {
   totalScore: number;
   objectiveScore: number;
   chatScore: number | null;
+  socialPresenceScore?: number;
+  goodwillScore?: number | null;
+  schemingScore?: number | null;
+  socialStyleAxis?: number | null;
+  isDualSocialStyle?: boolean;
   publicMessages: number;
   customGroupMessages: number;
   privateMessages: number;

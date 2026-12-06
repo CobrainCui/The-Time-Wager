@@ -2096,7 +2096,7 @@ export const AdminView: React.FC<Props> = ({
                                 (() => {
                                   const sb = p.analysisResult?.socialBreakdown;
                                   const detail = sb
-                                    ? `综合 ${sb.totalScore}分（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}，联结 ${sb.uniquePartners} 人）`
+                                    ? `存在感 ${sb.socialPresenceScore ?? sb.totalScore} · 综合 ${sb.totalScore}（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}${sb.goodwillScore != null && sb.schemingScore != null ? ` · 共赢 ${sb.goodwillScore}/设局 ${sb.schemingScore}` : ""}，联结 ${sb.uniquePartners} 人）`
                                     : "";
                                   const base = p.socialRankReason || "终局后由系统融合群聊/私信与协作自动评定";
                                   return detail ? `${detail} · ${base}` : base;
@@ -2125,7 +2125,7 @@ export const AdminView: React.FC<Props> = ({
                                 (() => {
                                   const sb = p.analysisResult?.socialBreakdown;
                                   const detail = sb
-                                    ? `综合 ${sb.totalScore}分（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}，联结 ${sb.uniquePartners} 人）`
+                                    ? `存在感 ${sb.socialPresenceScore ?? sb.totalScore} · 综合 ${sb.totalScore}（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}${sb.goodwillScore != null && sb.schemingScore != null ? ` · 共赢 ${sb.goodwillScore}/设局 ${sb.schemingScore}` : ""}，联结 ${sb.uniquePartners} 人）`
                                     : "";
                                   if (p.socialRankSource === "auto") {
                                     const reason = p.socialRankReason ? `：${p.socialRankReason}` : "";

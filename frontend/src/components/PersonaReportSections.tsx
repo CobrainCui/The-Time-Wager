@@ -184,7 +184,7 @@ export const PersonaSecondaryHints: React.FC<{
   const hints = secondaryFateSketches(result);
   if (!hints.length) return null;
   return (
-    <p style={{ fontSize: uiRem(0.8), color: "var(--color-text-muted)", margin: "0.5rem 0 0", lineHeight: 1.55 }}>
+    <p style={{ fontSize: uiRem(0.94), color: "var(--color-text-secondary)", margin: "0.2rem 0 0", lineHeight: 1.6 }}>
       本局行为还带有一点：
       {hints.map((h, i) => (
         <span key={h.name}>

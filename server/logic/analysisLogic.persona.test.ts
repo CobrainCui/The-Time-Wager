@@ -15,7 +15,11 @@ import {
 } from "./analysisLogic.js";
 import { FATE_SKETCH_CONFIG } from "./personaConfig.js";
 import { ruleInterventionWeightForCard } from "./personaMetrics.js";
-import { computeChatQualityScore } from "../ai/socialScore.js";
+import {
+  buildTableContextTranscript,
+  computeChatQualityScore,
+  parseTableSemanticEval,
+} from "../ai/socialScore.js";
 import { ActiveProject, GameState, Player } from "../state/gameState.js";
 
 const FATE_SKETCH_PERSONA_NAMES = [
@@ -561,6 +565,144 @@ describe("computePersonaDimensions + analyzeGamePersona 合成场景", () => {
     });
     assert.ok(good >= 85);
     assert.ok(shady < good - 35);
+  });
+
+  it("攻心设局高手：高社交存在感（全场穿梭）+ 攻心设局偏右，但不占善良桥梁并推高规则姿态", () => {
+    const schemer = makePlayer("schemer", {
+      investedShortEnergy: 55,
+      investedLongEnergy: 5,
+      totalEnergyConsumed: 60,
+      usedCards: ["buff_short"],
+      speechInconsistencyCount: 2,
+      socialChatEval: {
+        coordination: 25,
+        bridging: 88,
+        trustworthiness: 35,
+        manipulation: 85,
+        influence: 90,
+        goodwill: 25,
+        scheming: 85,
+        chatQualityScore: 34,
+        sampleCount: 8,
+        source: "llm",
+      },
+    });
+    const mateA = makePlayer("mateA");
+    const mateB = makePlayer("mateB");
+    const game = makeGame(schemer, []);
+    game.players = [schemer, mateA, mateB];
+    game.chatGroups = [
+      { id: "pub", kind: "public", name: "全场", memberIds: ["schemer", "mateA", "mateB"], createdAt: 1 },
+      { id: "cg1", kind: "custom", name: "密谋群", memberIds: ["schemer", "mateA"], createdById: "schemer", createdAt: 2 },
+    ];
+    game.groupMessages = [
+      { id: "m1", groupId: "cg1", fromId: "schemer", fromName: "schemer", text: "别投A听我的", timestamp: 10 },
+      { id: "m2", groupId: "cg1", fromId: "mateA", fromName: "mateA", text: "好", timestamp: 11 },
+    ];
+    game.transactions = [
+      { id: "t1", fromId: "schemer", fromName: "schemer", toId: "mateB", toName: "mateB", amount: 0, note: "这轮B必爆快撤", status: "accepted", timestamp: 12 },
+      { id: "t2", fromId: "mateB", fromName: "mateB", toId: "schemer", toName: "schemer", amount: 0, note: "收到", status: "accepted", timestamp: 13 },
+    ];
+    analyzeGamePersona(game);
+    const sb = schemer.analysisResult?.socialBreakdown;
+    assert.ok(sb && (sb.socialPresenceScore ?? 0) >= 65, `存在感应高，实际 ${sb?.socialPresenceScore}`);
+    assert.ok(sb && (sb.socialStyleAxis ?? 50) >= 70, `社交风格应偏攻心设局，实际 ${sb?.socialStyleAxis}`);
+    assert.equal(sb?.bridgeEligible, false);
+    assert.notEqual(schemer.analysisResult?.primaryPersona, "桥梁架构师");
+    assert.ok((schemer.analysisResult?.scores.ruleIntervention ?? 0) > 20);
+  });
+
+  it("双面操盘（笑面虎）：同时高共赢且高设局时标记双面操盘，且不抢占善良桥梁", () => {
+    const dual = makePlayer("dual", {
+      investedShortEnergy: 30,
+      investedLongEnergy: 30,
+      totalEnergyConsumed: 60,
+      socialChatEval: {
+        coordination: 75,
+        bridging: 85,
+        trustworthiness: 65,
+        manipulation: 72,
+        influence: 88,
+        goodwill: 75,
+        scheming: 72,
+        chatQualityScore: 58,
+        sampleCount: 8,
+        source: "llm",
+      },
+    });
+    const p2 = makePlayer("p2");
+    const p3 = makePlayer("p3");
+    const game = makeGame(dual, []);
+    game.players = [dual, p2, p3];
+    game.transactions = [
+      { id: "t1", fromId: "dual", fromName: "dual", toId: "p2", toName: "p2", amount: 10, note: "合作", status: "accepted", timestamp: 1 },
+      { id: "t2", fromId: "p2", fromName: "p2", toId: "dual", toName: "dual", amount: 10, note: "回转", status: "accepted", timestamp: 2 },
+      { id: "t3", fromId: "dual", fromName: "dual", toId: "p3", toName: "p3", amount: 0, note: "假情报", status: "accepted", timestamp: 3 },
+    ];
+    analyzeGamePersona(game);
+    const sb = dual.analysisResult?.socialBreakdown;
+    assert.equal(sb?.isDualSocialStyle, true);
+    assert.equal(sb?.bridgeEligible, false);
+    assert.ok((sb?.socialPresenceScore ?? 0) >= 60);
+  });
+
+  it("整桌上下文转写与多人 JSON 解析：按时间串联公聊/小群/私信/实际投入", () => {
+    const a = makePlayer("p_a", { name: "阿甲" });
+    const b = makePlayer("p_b", { name: "阿乙" });
+    const c = makePlayer("p_c", { name: "沉默丙" });
+    const game = makeGame(a, []);
+    game.players = [a, b, c];
+    game.chatGroups = [
+      { id: "pub", kind: "public", name: "全场", memberIds: ["p_a", "p_b", "p_c"], createdAt: 1 },
+      { id: "cg1", kind: "custom", name: "暗线小群", memberIds: ["p_a", "p_b"], createdById: "p_a", createdAt: 2 },
+    ];
+    game.groupMessages = [
+      { id: "m1", groupId: "pub", fromId: "p_a", fromName: "阿甲", text: "大家别投气候", timestamp: 100 },
+      { id: "m2", groupId: "cg1", fromId: "p_a", fromName: "阿甲", text: "咱俩偷偷包圆气候", timestamp: 110 },
+    ];
+    game.transactions = [
+      { id: "t1", fromId: "p_b", fromName: "阿乙", toId: "p_a", toName: "阿甲", amount: 0, note: "收到马上跟", status: "accepted", timestamp: 120 },
+    ];
+    game.sessionTelemetry = {
+      events: [{ id: "e1", type: "phase_changed", timestamp: 90, globalRound: 2, payload: {} }],
+      settlementHistory: [
+        {
+          round: 2,
+          currentEra: 1,
+          roundInEra: 2,
+          results: [
+            {
+              projectId: 101,
+              name: "气候治理",
+              type: "long",
+              maxEnergy: 90,
+              totalInvested: 20,
+              isExploded: false,
+              isCompleted: false,
+              playerInvestments: { p_a: 10, p_b: 10 },
+              playerGains: {},
+            },
+          ],
+        },
+      ],
+    };
+    const ctx = buildTableContextTranscript(game);
+    assert.ok(ctx.transcriptLines.some((l) => l.includes("[第2轮]") && l.includes("暗线小群")));
+    assert.ok(ctx.transcriptLines.some((l) => l.includes("私信 阿乙→阿甲")));
+    assert.ok(ctx.investmentLines.some((l) => l.includes("气候治理") && l.includes("阿甲:10")));
+
+    const parsed = parseTableSemanticEval(
+      {
+        players: [
+          { playerId: "p_a", influence: 90, goodwill: 40, scheming: 82, inconsistencyCount: 1, reason: "公聊放烟雾弹暗群抱团" },
+          { playerId: "p_b", influence: 70, goodwill: 65, scheming: 30, inconsistencyCount: 0, reason: "配合暗群跟投" },
+        ],
+      },
+      [a, b]
+    );
+    assert.equal(parsed.get("p_a")?.scheming, 82);
+    assert.equal(parsed.get("p_a")?.influence, 90);
+    assert.equal(parsed.get("p_b")?.goodwill, 65);
   });
 
   it("随机诗人：各维中庸", () => {

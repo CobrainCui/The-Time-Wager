@@ -161,11 +161,15 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
                   style={{ textAlign: "left", padding: "0.5rem 0.45rem" }}
                   title={
                     p.socialScore != null
-                      ? `综合社交 ${p.socialScore} 分${
+                      ? `存在感 ${p.socialPresenceScore ?? p.socialScore} · 综合 ${p.socialScore}分${
                           p.socialObjectiveScore != null
-                            ? `（实际协作互动 ${p.socialObjectiveScore}${
+                            ? `（实际互动 ${p.socialObjectiveScore}${
                                 p.socialChatScore != null ? ` / 聊天质量 ${p.socialChatScore}` : ""
                               }）`
+                            : ""
+                        }${
+                          p.socialGoodwill != null && p.socialScheming != null
+                            ? ` · 真诚共赢 ${p.socialGoodwill} / 攻心设局 ${p.socialScheming}`
                             : ""
                         }${p.uniquePartners != null ? ` · 联结 ${p.uniquePartners} 人` : ""}${
                           p.socialRankReason ? ` · ${p.socialRankReason}` : ""

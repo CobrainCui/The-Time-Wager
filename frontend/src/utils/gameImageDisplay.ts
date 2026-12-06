@@ -147,12 +147,19 @@ export function hasPersonaCustomImage(slug: string, personaImages: Record<string
   return v != null && v > 0;
 }
 
+export function getTagDefaultImageSrc(tagId: string): string {
+  if (isDevicePreviewSession()) return DEVICE_PREVIEW_PORTRAIT_SRC;
+  return publicAssetUrl(`/images/tags/${encodeURIComponent(tagId)}.png?v=1`);
+}
+
 export function getTagCustomImageSrc(
   tagId: string,
   tagImages?: Record<string, number>,
 ): string | null {
   if (isDevicePreviewSession()) return null;
   const v = tagImages?.[tagId];
-  if (v == null || v <= 0) return null;
-  return `${BACKEND_URL}/api/tag-images/${encodeURIComponent(tagId)}?v=${v}`;
+  if (v != null && v > 0) {
+    return `${BACKEND_URL}/api/tag-images/${encodeURIComponent(tagId)}?v=${v}`;
+  }
+  return getTagDefaultImageSrc(tagId);
 }

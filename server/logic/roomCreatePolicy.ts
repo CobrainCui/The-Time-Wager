@@ -1,8 +1,9 @@
 import { GameState } from "../state/gameState.js";
 import { allow } from "../util/rateLimit.js";
 
-export const MAX_ROOMS_PER_IP = 3;
-export const ROOM_CREATE_LIMIT = 3;
+// 校园网/线下聚会常共用同一个出口 IP，将同 IP 上限放宽以避免误伤正常开桌
+export const MAX_ROOMS_PER_IP = 100;
+export const ROOM_CREATE_LIMIT = 100;
 export const ROOM_CREATE_WINDOW_MS = 10 * 60_000;
 
 export function roomsCreatedByIp(rooms: Record<string, GameState>, ip: string): number {

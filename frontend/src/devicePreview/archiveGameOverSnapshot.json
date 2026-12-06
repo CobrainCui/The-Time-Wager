@@ -1,0 +1,1226 @@
+{
+  "roomId": "PREVIEW",
+  "communityName": "光阴铸币厂",
+  "players": [
+    {
+      "id": "db1c6007-6401-4ec7-ab58-080501281ed1",
+      "name": "真人测试员",
+      "energy": 9,
+      "wealth": 100,
+      "connected": true,
+      "ready": true,
+      "rank": 6,
+      "investment": {},
+      "longTerm": {},
+      "riskGains": {},
+      "inventory": [],
+      "usedCards": [],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 0,
+      "wealthHistory": [
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100
+      ],
+      "investedRiskEnergy": 0,
+      "investedLongEnergy": 0,
+      "investedShortEnergy": 0,
+      "socialRank": "C",
+      "isAI": false,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 0,
+          "shortTermism": 0,
+          "riskTaking": 0,
+          "ruleIntervention": 0,
+          "socialConnection": 0,
+          "resourceConversion": 0
+        },
+        "personaScores": {
+          "compass": 80,
+          "gardener": 0,
+          "trigger": 0,
+          "alchemist": 60,
+          "bridge": 0
+        },
+        "primaryPersona": "随机诗人",
+        "primaryPersonaDesc": "你的策略不被单一框架束缚，长线布局、短线套利、灵活扰动交替使用，走出一条贴合自身直觉、无法复刻的独特对局路径。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "Q",
+              "percent": 100
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 100
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 100
+            },
+            "Motivation": {
+              "code": "V",
+              "percent": 50
+            }
+          },
+          "code": "QGCV",
+          "label": "短线顺应·无情螺丝钉",
+          "desc": "保守短视且顺应规则，只关心眼前的确定性小额收益。",
+          "axisScores": {
+            "longShort": -100,
+            "riskConserv": 0,
+            "disruptFollow": 0,
+            "profitSocial": 0
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 0,
+          "objectiveScore": 0,
+          "chatScore": null,
+          "socialPresenceScore": 0,
+          "goodwillScore": null,
+          "schemingScore": null,
+          "socialStyleAxis": null,
+          "isDualSocialStyle": false,
+          "publicMessages": 0,
+          "customGroupMessages": 0,
+          "privateMessages": 0,
+          "customGroupsCreated": 0,
+          "customGroupsJoined": 0,
+          "uniquePartners": 0,
+          "reciprocalPartners": 0,
+          "acceptedTransfers": 0,
+          "mutualTransferPartners": 0,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 0,
+          "chatManipulationBonus": 0,
+          "bridgeEligible": false
+        }
+      },
+      "matchTags": []
+    },
+    {
+      "id": "E6-79qbeZJEsJcnAgl3O",
+      "name": "林晚",
+      "energy": 0,
+      "wealth": 1254,
+      "connected": true,
+      "ready": true,
+      "rank": 1,
+      "investment": {},
+      "longTerm": {
+        "102": {
+          "totalInvested": 49,
+          "status": "completed",
+          "roundSlices": [
+            15,
+            8,
+            13,
+            13
+          ]
+        }
+      },
+      "riskGains": {},
+      "inventory": [],
+      "usedCards": [
+        "buff_slack"
+      ],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 88,
+      "wealthHistory": [
+        100,
+        100,
+        159,
+        159,
+        1079,
+        1109,
+        1284,
+        1199,
+        1254
+      ],
+      "investedRiskEnergy": 3,
+      "investedLongEnergy": 49,
+      "investedShortEnergy": 36,
+      "socialRank": "D",
+      "isAI": true,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 45.978387850467286,
+          "shortTermism": 22.500000000000004,
+          "riskTaking": 2.045454545454545,
+          "ruleIntervention": 25.45,
+          "socialConnection": 58,
+          "resourceConversion": 28.409090909090917
+        },
+        "personaScores": {
+          "compass": 74.68363636363637,
+          "gardener": 45.978387850467286,
+          "trigger": 22.54454545454546,
+          "alchemist": 43.18478547153781,
+          "bridge": 58
+        },
+        "primaryPersona": "随机诗人",
+        "primaryPersonaDesc": "你的策略不被单一框架束缚，长线布局、短线套利、灵活扰动交替使用，走出一条贴合自身直觉、无法复刻的独特对局路径。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "L",
+              "percent": 57.38636363636363
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 97.95454545454545
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 74.55
+            },
+            "Motivation": {
+              "code": "R",
+              "percent": 64.79545454545453
+            }
+          },
+          "code": "LGCR",
+          "label": "长线稳健·温和共建人",
+          "desc": "在长线稳健的基础上顺应环境，注重与他人的长期共赢。",
+          "axisScores": {
+            "longShort": 14.772727272727264,
+            "riskConserv": 2.045454545454545,
+            "disruptFollow": 25.45,
+            "profitSocial": -29.590909090909083
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 58,
+          "objectiveScore": 48,
+          "chatScore": 71,
+          "socialPresenceScore": 65,
+          "goodwillScore": 74,
+          "schemingScore": 64,
+          "socialStyleAxis": 45,
+          "isDualSocialStyle": true,
+          "publicMessages": 8,
+          "customGroupMessages": 0,
+          "privateMessages": 1,
+          "customGroupsCreated": 0,
+          "customGroupsJoined": 0,
+          "uniquePartners": 1,
+          "reciprocalPartners": 1,
+          "acceptedTransfers": 2,
+          "mutualTransferPartners": 1,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 6,
+          "chatManipulationBonus": 6.7,
+          "bridgeEligible": false
+        }
+      },
+      "matchTags": []
+    },
+    {
+      "id": "JOdgeJxfVrGOUNSeJGyq",
+      "name": "周野",
+      "energy": 0,
+      "wealth": 1075,
+      "connected": true,
+      "ready": true,
+      "rank": 3,
+      "investment": {},
+      "longTerm": {},
+      "riskGains": {
+        "201": 120,
+        "202": 100,
+        "206": 0,
+        "207": 75
+      },
+      "inventory": [],
+      "usedCards": [
+        "buff_insurance",
+        "buff_slack"
+      ],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 90,
+      "wealthHistory": [
+        100,
+        250,
+        434,
+        624,
+        754,
+        749,
+        962,
+        962,
+        1075
+      ],
+      "investedRiskEnergy": 15,
+      "investedLongEnergy": 9,
+      "investedShortEnergy": 65,
+      "socialRank": "E",
+      "isAI": true,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 18.838662790697672,
+          "shortTermism": 39.72222222222222,
+          "riskTaking": 9.999999999999998,
+          "ruleIntervention": 33.35,
+          "socialConnection": 51,
+          "resourceConversion": 22.111111111111114
+        },
+        "personaScores": {
+          "compass": 67.08222222222223,
+          "gardener": 18.838662790697672,
+          "trigger": 21.936666666666667,
+          "alchemist": 59.78902454780362,
+          "bridge": 51
+        },
+        "primaryPersona": "瞬刻炼金士",
+        "primaryPersonaDesc": "你偏好见效迅速的短期机会，重视本轮就能落袋的周转收益；善于借卡牌调整对局节奏，抢占每一轮即时的行动空间。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "Q",
+              "percent": 81.11111111111111
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 90
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 66.65
+            },
+            "Motivation": {
+              "code": "R",
+              "percent": 64.44444444444444
+            }
+          },
+          "code": "QGCR",
+          "label": "短线顺应·老好人",
+          "desc": "短线保守且从不违规，以和为贵，注重维持眼前的社交和谐。",
+          "axisScores": {
+            "longShort": -62.22222222222222,
+            "riskConserv": 9.999999999999998,
+            "disruptFollow": 33.35,
+            "profitSocial": -28.888888888888886
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 51,
+          "objectiveScore": 62,
+          "chatScore": 37,
+          "socialPresenceScore": 72,
+          "goodwillScore": 34,
+          "schemingScore": 80,
+          "socialStyleAxis": 73,
+          "isDualSocialStyle": false,
+          "publicMessages": 8,
+          "customGroupMessages": 2,
+          "privateMessages": 1,
+          "customGroupsCreated": 0,
+          "customGroupsJoined": 1,
+          "uniquePartners": 3,
+          "reciprocalPartners": 3,
+          "acceptedTransfers": 0,
+          "mutualTransferPartners": 0,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 13,
+          "chatManipulationBonus": 12.1,
+          "bridgeEligible": false
+        }
+      },
+      "matchTags": [
+        {
+          "id": "tag_alliance_contractor",
+          "category": "serious",
+          "name": "联盟承包商",
+          "displayName": "联盟承包商",
+          "color": "#14B8A6",
+          "icon": "🤝",
+          "blurb": "你用密谈和资金搭起稳固同盟，连续几轮协同控场拿捏项目走向。",
+          "evidence": "与 林晚、顾言 在 2 轮同投同一项目，累计私下互动 4 次",
+          "tier": 1
+        },
+        {
+          "id": "tag_iron_rooster",
+          "category": "fun",
+          "name": "铁公鸡",
+          "displayName": "铁公鸡",
+          "color": "#E5E7EB",
+          "icon": "🐓",
+          "blurb": "一毛不拔、滴水不漏，别人花钱买热闹，你靠绝对抠门稳步登顶。",
+          "evidence": "0 笔转出、拍卖仅花 0 财富，一毛不拔拿下第 3 名",
+          "tier": 1
+        }
+      ]
+    },
+    {
+      "id": "mrfe3OByhvIzJTOdQjw4",
+      "name": "顾言",
+      "energy": 0,
+      "wealth": 815,
+      "connected": true,
+      "ready": true,
+      "rank": 5,
+      "investment": {},
+      "longTerm": {
+        "102": {
+          "totalInvested": 18,
+          "status": "completed",
+          "roundSlices": [
+            5,
+            13
+          ]
+        },
+        "105": {
+          "totalInvested": 0,
+          "status": "abandoned",
+          "roundSlices": [
+            5
+          ]
+        }
+      },
+      "riskGains": {
+        "207": 50
+      },
+      "inventory": [
+        "buff_lighter"
+      ],
+      "usedCards": [
+        "buff_gold",
+        "buff_force_buy",
+        "buff_lottery",
+        "buff_work_rest"
+      ],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 96,
+      "wealthHistory": [
+        100,
+        250,
+        405,
+        602,
+        907,
+        727,
+        727,
+        740,
+        815
+      ],
+      "investedRiskEnergy": 2,
+      "investedLongEnergy": 35,
+      "investedShortEnergy": 54,
+      "socialRank": "B",
+      "isAI": true,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 31.824065141492092,
+          "shortTermism": 30.937500000000004,
+          "riskTaking": 21.25,
+          "ruleIntervention": 44.35,
+          "socialConnection": 62,
+          "resourceConversion": 18.54166666666666
+        },
+        "personaScores": {
+          "compass": 57.468333333333334,
+          "gardener": 31.824065141492092,
+          "trigger": 24.244999999999997,
+          "alchemist": 53.48389424843806,
+          "bridge": 62
+        },
+        "primaryPersona": "瞬刻炼金士",
+        "primaryPersonaDesc": "你偏好见效迅速的短期机会，重视本轮就能落袋的周转收益；善于借卡牌调整对局节奏，抢占每一轮即时的行动空间。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "Q",
+              "percent": 59.895833333333336
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 98.75
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 55.65
+            },
+            "Motivation": {
+              "code": "R",
+              "percent": 71.72916666666667
+            }
+          },
+          "code": "QGCR",
+          "label": "短线顺应·老好人",
+          "desc": "短线保守且从不违规，以和为贵，注重维持眼前的社交和谐。",
+          "axisScores": {
+            "longShort": -19.791666666666668,
+            "riskConserv": 1.2499999999999998,
+            "disruptFollow": 44.35,
+            "profitSocial": -43.45833333333334
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 62,
+          "objectiveScore": 57,
+          "chatScore": 67,
+          "socialPresenceScore": 62,
+          "goodwillScore": 66,
+          "schemingScore": 34,
+          "socialStyleAxis": 34,
+          "isDualSocialStyle": false,
+          "publicMessages": 8,
+          "customGroupMessages": 2,
+          "privateMessages": 1,
+          "customGroupsCreated": 1,
+          "customGroupsJoined": 1,
+          "uniquePartners": 2,
+          "reciprocalPartners": 2,
+          "acceptedTransfers": 0,
+          "mutualTransferPartners": 0,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 12,
+          "chatManipulationBonus": 0.6,
+          "bridgeEligible": false
+        }
+      },
+      "matchTags": [
+        {
+          "id": "tag_alliance_contractor",
+          "category": "serious",
+          "name": "联盟承包商",
+          "displayName": "联盟承包商",
+          "color": "#14B8A6",
+          "icon": "🤝",
+          "blurb": "你用密谈和资金搭起稳固同盟，连续几轮协同控场拿捏项目走向。",
+          "evidence": "与 林晚、周野 在 2 轮同投同一项目，累计私下互动 4 次",
+          "tier": 1
+        },
+        {
+          "id": "tag_burst_villain",
+          "category": "fun",
+          "name": "爆仓恶棍",
+          "displayName": "爆仓恶棍",
+          "color": "#7C3AED",
+          "icon": "💣",
+          "blurb": "哪里项目快超载哪里就有你，专治各种稳健发育，人称桌面拆迁队。",
+          "evidence": "单局亲手引爆 4 个短期/风投项目（数字地图、“全民健身日”嘉年华、国际文化艺术节）",
+          "tier": 1
+        }
+      ]
+    },
+    {
+      "id": "-epsE9QXQkSE15VCXmjL",
+      "name": "苏禾",
+      "energy": 0,
+      "wealth": 1243,
+      "connected": true,
+      "ready": true,
+      "rank": 2,
+      "investment": {},
+      "longTerm": {
+        "102": {
+          "totalInvested": 46,
+          "status": "completed",
+          "roundSlices": [
+            5,
+            15,
+            13,
+            13
+          ]
+        }
+      },
+      "riskGains": {},
+      "inventory": [],
+      "usedCards": [],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 88,
+      "wealthHistory": [
+        100,
+        200,
+        200,
+        250,
+        1000,
+        1085,
+        1165,
+        1175,
+        1243
+      ],
+      "investedRiskEnergy": 4,
+      "investedLongEnergy": 53,
+      "investedShortEnergy": 31,
+      "socialRank": "A",
+      "isAI": true,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 47.89898431214802,
+          "shortTermism": 19.375,
+          "riskTaking": 2.7272727272727275,
+          "ruleIntervention": 0,
+          "socialConnection": 81,
+          "resourceConversion": 16.81818181818182
+        },
+        "personaScores": {
+          "compass": 82.27272727272727,
+          "gardener": 47.89898431214802,
+          "trigger": 10.636363636363637,
+          "alchemist": 34.62424577634755,
+          "bridge": 81
+        },
+        "primaryPersona": "桥梁架构师",
+        "primaryPersonaDesc": "你擅长在博弈场中编织人际联结与信任网络，依靠协作拿到单人无法企及的机会。对你而言，关系本身就是资源。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "L",
+              "percent": 62.5
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 97.27272727272727
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 100
+            },
+            "Motivation": {
+              "code": "R",
+              "percent": 82.0909090909091
+            }
+          },
+          "code": "LGCR",
+          "label": "长线稳健·温和共建人",
+          "desc": "在长线稳健的基础上顺应环境，注重与他人的长期共赢。",
+          "axisScores": {
+            "longShort": 25,
+            "riskConserv": 2.7272727272727275,
+            "disruptFollow": 0,
+            "profitSocial": -64.18181818181819
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 81,
+          "objectiveScore": 75,
+          "chatScore": 89,
+          "socialPresenceScore": 82,
+          "goodwillScore": 88,
+          "schemingScore": 12,
+          "socialStyleAxis": 12,
+          "isDualSocialStyle": false,
+          "publicMessages": 8,
+          "customGroupMessages": 1,
+          "privateMessages": 2,
+          "customGroupsCreated": 0,
+          "customGroupsJoined": 1,
+          "uniquePartners": 3,
+          "reciprocalPartners": 3,
+          "acceptedTransfers": 2,
+          "mutualTransferPartners": 1,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 17,
+          "chatManipulationBonus": 0,
+          "bridgeEligible": true
+        }
+      },
+      "matchTags": [
+        {
+          "id": "tag_alliance_contractor",
+          "category": "serious",
+          "name": "联盟承包商",
+          "displayName": "联盟承包商",
+          "color": "#14B8A6",
+          "icon": "🤝",
+          "blurb": "你用密谈和资金搭起稳固同盟，连续几轮协同控场拿捏项目走向。",
+          "evidence": "与 林晚、顾言 在 3 轮同投同一项目，累计私下互动 7 次",
+          "tier": 1
+        },
+        {
+          "id": "tag_burst_villain",
+          "category": "fun",
+          "name": "爆仓恶棍",
+          "displayName": "爆仓恶棍",
+          "color": "#7C3AED",
+          "icon": "💣",
+          "blurb": "哪里项目快超载哪里就有你，专治各种稳健发育，人称桌面拆迁队。",
+          "evidence": "单局亲手引爆 4 个短期/风投项目（“全民健身日”嘉年华、完美身材、国际文化艺术节）",
+          "tier": 1
+        }
+      ]
+    },
+    {
+      "id": "i798H_959eID9lAidBS8",
+      "name": "陈默",
+      "energy": 0,
+      "wealth": 909,
+      "connected": true,
+      "ready": true,
+      "rank": 4,
+      "investment": {},
+      "longTerm": {
+        "102": {
+          "totalInvested": 26,
+          "status": "completed",
+          "roundSlices": [
+            4,
+            9,
+            13
+          ]
+        },
+        "105": {
+          "totalInvested": 0,
+          "status": "abandoned",
+          "roundSlices": [
+            15
+          ]
+        }
+      },
+      "riskGains": {
+        "202": 50,
+        "207": 50
+      },
+      "inventory": [
+        "buff_work_rest",
+        "buff_work_rest"
+      ],
+      "usedCards": [
+        "buff_slack",
+        "buff_short"
+      ],
+      "activeBuffs": [],
+      "slackedBy": [],
+      "totalEnergyConsumed": 96,
+      "wealthHistory": [
+        100,
+        100,
+        244,
+        144,
+        584,
+        589,
+        904,
+        824,
+        909
+      ],
+      "investedRiskEnergy": 6,
+      "investedLongEnergy": 26,
+      "investedShortEnergy": 49,
+      "socialRank": "C",
+      "isAI": true,
+      "socialRankSource": "auto",
+      "analysisResult": {
+        "scores": {
+          "longTermism": 31.156490649064907,
+          "shortTermism": 28.072916666666668,
+          "riskTaking": 23.75,
+          "ruleIntervention": 38.85,
+          "socialConnection": 50,
+          "resourceConversion": 22.8125
+        },
+        "personaScores": {
+          "compass": 59.5225,
+          "gardener": 31.156490649064907,
+          "trigger": 26.2075,
+          "alchemist": 53.63860561056106,
+          "bridge": 50
+        },
+        "primaryPersona": "瞬刻炼金士",
+        "primaryPersonaDesc": "你偏好见效迅速的短期机会，重视本轮就能落袋的周转收益；善于借卡牌调整对局节奏，抢占每一轮即时的行动空间。",
+        "mbtiPersona": {
+          "axes": {
+            "Time": {
+              "code": "Q",
+              "percent": 61.979166666666664
+            },
+            "Risk": {
+              "code": "G",
+              "percent": 96.25
+            },
+            "Disruption": {
+              "code": "C",
+              "percent": 61.15
+            },
+            "Motivation": {
+              "code": "R",
+              "percent": 63.59375
+            }
+          },
+          "code": "QGCR",
+          "label": "短线顺应·老好人",
+          "desc": "短线保守且从不违规，以和为贵，注重维持眼前的社交和谐。",
+          "axisScores": {
+            "longShort": -23.958333333333332,
+            "riskConserv": 3.75,
+            "disruptFollow": 38.85,
+            "profitSocial": -27.1875
+          }
+        },
+        "socialBreakdown": {
+          "totalScore": 50,
+          "objectiveScore": 36,
+          "chatScore": 66,
+          "socialPresenceScore": 53,
+          "goodwillScore": 70,
+          "schemingScore": 48,
+          "socialStyleAxis": 39,
+          "isDualSocialStyle": false,
+          "publicMessages": 7,
+          "customGroupMessages": 0,
+          "privateMessages": 1,
+          "customGroupsCreated": 0,
+          "customGroupsJoined": 0,
+          "uniquePartners": 1,
+          "reciprocalPartners": 1,
+          "acceptedTransfers": 0,
+          "mutualTransferPartners": 0,
+          "supportBuffsToOthers": 0,
+          "coInvestmentSyncCount": 4,
+          "chatManipulationBonus": 2.6,
+          "bridgeEligible": false
+        }
+      },
+      "matchTags": [
+        {
+          "id": "tag_burst_villain",
+          "category": "fun",
+          "name": "爆仓恶棍",
+          "displayName": "爆仓恶棍",
+          "color": "#7C3AED",
+          "icon": "💣",
+          "blurb": "哪里项目快超载哪里就有你，专治各种稳健发育，人称桌面拆迁队。",
+          "evidence": "单局亲手引爆 3 个短期/风投项目（“全民健身日”嘉年华、完美身材、新能源汽车）",
+          "tier": 1
+        }
+      ]
+    }
+  ],
+  "phase": "GAME_OVER",
+  "readyPlayers": [],
+  "phaseFinished": [],
+  "transactions": [],
+  "currentEra": 4,
+  "roundInEra": 2,
+  "globalRound": 8,
+  "activeProjects": [
+    {
+      "id": 3,
+      "name": "视频会议",
+      "type": "short",
+      "maxEnergy": 23,
+      "era": "科技",
+      "accumulatedInvested": 20,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "E6-79qbeZJEsJcnAgl3O": 9,
+        "mrfe3OByhvIzJTOdQjw4": 5,
+        "i798H_959eID9lAidBS8": 6
+      },
+      "earningRecords": {
+        "E6-79qbeZJEsJcnAgl3O": 90,
+        "mrfe3OByhvIzJTOdQjw4": 50,
+        "i798H_959eID9lAidBS8": 60
+      },
+      "totalPayout": 200,
+      "list": "active"
+    },
+    {
+      "id": 202,
+      "name": "成瘾算法",
+      "type": "risk",
+      "maxEnergy": 8,
+      "era": "科技",
+      "accumulatedInvested": 6,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 4,
+        "i798H_959eID9lAidBS8": 2
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 100,
+        "i798H_959eID9lAidBS8": 50
+      },
+      "totalPayout": 150,
+      "list": "active"
+    }
+  ],
+  "uncompletedProjects": [
+    {
+      "id": 107,
+      "name": "心理学教育普及",
+      "type": "long",
+      "maxEnergy": 110,
+      "era": "心理",
+      "accumulatedInvested": 0,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {},
+      "earningRecords": {},
+      "totalPayout": 0,
+      "list": "uncompleted"
+    },
+    {
+      "id": 104,
+      "name": "遗产保护基金",
+      "type": "long",
+      "maxEnergy": 90,
+      "era": "文化",
+      "accumulatedInvested": 0,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {},
+      "earningRecords": {},
+      "totalPayout": 0,
+      "list": "uncompleted"
+    },
+    {
+      "id": 105,
+      "name": "文化桥梁使者",
+      "type": "long",
+      "maxEnergy": 100,
+      "era": "文化",
+      "accumulatedInvested": 20,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "i798H_959eID9lAidBS8": 15,
+        "mrfe3OByhvIzJTOdQjw4": 5
+      },
+      "earningRecords": {
+        "i798H_959eID9lAidBS8": 15,
+        "mrfe3OByhvIzJTOdQjw4": 5
+      },
+      "totalPayout": 20,
+      "list": "uncompleted"
+    },
+    {
+      "id": 106,
+      "name": "建立体育俱乐部",
+      "type": "long",
+      "maxEnergy": 90,
+      "era": "健康",
+      "accumulatedInvested": 0,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {},
+      "earningRecords": {},
+      "totalPayout": 0,
+      "list": "uncompleted"
+    }
+  ],
+  "completedProjects": [
+    {
+      "id": 4,
+      "name": "数字地图",
+      "type": "short",
+      "maxEnergy": 18,
+      "era": "科技",
+      "accumulatedInvested": 33,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "mrfe3OByhvIzJTOdQjw4": 18,
+        "E6-79qbeZJEsJcnAgl3O": 5,
+        "JOdgeJxfVrGOUNSeJGyq": 5,
+        "i798H_959eID9lAidBS8": 5
+      },
+      "earningRecords": {
+        "mrfe3OByhvIzJTOdQjw4": 155,
+        "E6-79qbeZJEsJcnAgl3O": 39,
+        "JOdgeJxfVrGOUNSeJGyq": 39,
+        "i798H_959eID9lAidBS8": 39
+      },
+      "totalPayout": 272,
+      "list": "completed"
+    },
+    {
+      "id": 10,
+      "name": "EAP全面推行",
+      "type": "short",
+      "maxEnergy": 30,
+      "era": "心理",
+      "accumulatedInvested": 30,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 7,
+        "mrfe3OByhvIzJTOdQjw4": 18,
+        "-epsE9QXQkSE15VCXmjL": 5
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 135,
+        "mrfe3OByhvIzJTOdQjw4": 377,
+        "-epsE9QXQkSE15VCXmjL": 100
+      },
+      "totalPayout": 612,
+      "list": "completed"
+    },
+    {
+      "id": 102,
+      "name": "城市海绵体改造",
+      "type": "long",
+      "maxEnergy": 100,
+      "era": "气候",
+      "accumulatedInvested": 139,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "E6-79qbeZJEsJcnAgl3O": 49,
+        "-epsE9QXQkSE15VCXmjL": 46,
+        "i798H_959eID9lAidBS8": 26,
+        "mrfe3OByhvIzJTOdQjw4": 18
+      },
+      "earningRecords": {
+        "E6-79qbeZJEsJcnAgl3O": 920,
+        "-epsE9QXQkSE15VCXmjL": 750,
+        "i798H_959eID9lAidBS8": 440,
+        "mrfe3OByhvIzJTOdQjw4": 305
+      },
+      "totalPayout": 2415,
+      "list": "completed"
+    },
+    {
+      "id": 8,
+      "name": "“全民健身日”嘉年华",
+      "type": "short",
+      "maxEnergy": 18,
+      "era": "健康",
+      "accumulatedInvested": 20,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 3,
+        "mrfe3OByhvIzJTOdQjw4": 4,
+        "-epsE9QXQkSE15VCXmjL": 7,
+        "i798H_959eID9lAidBS8": 6
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 20,
+        "mrfe3OByhvIzJTOdQjw4": 30,
+        "-epsE9QXQkSE15VCXmjL": 45,
+        "i798H_959eID9lAidBS8": 45
+      },
+      "totalPayout": 140,
+      "list": "completed"
+    },
+    {
+      "id": 2,
+      "name": "兴建巨型水坝",
+      "type": "short",
+      "maxEnergy": 30,
+      "era": "气候",
+      "accumulatedInvested": 30,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 15,
+        "-epsE9QXQkSE15VCXmjL": 5,
+        "E6-79qbeZJEsJcnAgl3O": 6,
+        "i798H_959eID9lAidBS8": 4
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 255,
+        "-epsE9QXQkSE15VCXmjL": 100,
+        "E6-79qbeZJEsJcnAgl3O": 125,
+        "i798H_959eID9lAidBS8": 80
+      },
+      "totalPayout": 560,
+      "list": "completed"
+    },
+    {
+      "id": 7,
+      "name": "公共体育设施免费开放",
+      "type": "short",
+      "maxEnergy": 23,
+      "era": "健康",
+      "accumulatedInvested": 23,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 10,
+        "i798H_959eID9lAidBS8": 13
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 155,
+        "i798H_959eID9lAidBS8": 260
+      },
+      "totalPayout": 415,
+      "list": "completed"
+    },
+    {
+      "id": 9,
+      "name": "数字排毒",
+      "type": "short",
+      "maxEnergy": 23,
+      "era": "心理",
+      "accumulatedInvested": 23,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 10,
+        "-epsE9QXQkSE15VCXmjL": 4,
+        "i798H_959eID9lAidBS8": 5,
+        "E6-79qbeZJEsJcnAgl3O": 4
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 180,
+        "-epsE9QXQkSE15VCXmjL": 70,
+        "i798H_959eID9lAidBS8": 105,
+        "E6-79qbeZJEsJcnAgl3O": 70
+      },
+      "totalPayout": 425,
+      "list": "completed"
+    },
+    {
+      "id": 206,
+      "name": "完美身材",
+      "type": "risk",
+      "maxEnergy": 8,
+      "era": "健康",
+      "accumulatedInvested": 11,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 2,
+        "E6-79qbeZJEsJcnAgl3O": 3,
+        "-epsE9QXQkSE15VCXmjL": 4,
+        "i798H_959eID9lAidBS8": 2
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 0
+      },
+      "totalPayout": 0,
+      "list": "completed"
+    },
+    {
+      "id": 5,
+      "name": "国际文化艺术节",
+      "type": "short",
+      "maxEnergy": 18,
+      "era": "文化",
+      "accumulatedInvested": 26,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 10,
+        "E6-79qbeZJEsJcnAgl3O": 6,
+        "mrfe3OByhvIzJTOdQjw4": 5,
+        "-epsE9QXQkSE15VCXmjL": 5
+      },
+      "earningRecords": {
+        "JOdgeJxfVrGOUNSeJGyq": 75,
+        "E6-79qbeZJEsJcnAgl3O": 45,
+        "mrfe3OByhvIzJTOdQjw4": 40,
+        "-epsE9QXQkSE15VCXmjL": 40
+      },
+      "totalPayout": 200,
+      "list": "completed"
+    },
+    {
+      "id": 1,
+      "name": "新能源汽车",
+      "type": "short",
+      "maxEnergy": 23,
+      "era": "气候",
+      "accumulatedInvested": 30,
+      "currentInvested": 0,
+      "roundsNoInvestment": 0,
+      "investedThisRound": false,
+      "investorRecords": {
+        "-epsE9QXQkSE15VCXmjL": 5,
+        "i798H_959eID9lAidBS8": 10,
+        "E6-79qbeZJEsJcnAgl3O": 6,
+        "JOdgeJxfVrGOUNSeJGyq": 5,
+        "mrfe3OByhvIzJTOdQjw4": 4
+      },
+      "earningRecords": {
+        "-epsE9QXQkSE15VCXmjL": 38,
+        "i798H_959eID9lAidBS8": 65,
+        "E6-79qbeZJEsJcnAgl3O": 40,
+        "JOdgeJxfVrGOUNSeJGyq": 38,
+        "mrfe3OByhvIzJTOdQjw4": 35
+      },
+      "totalPayout": 216,
+      "list": "completed"
+    }
+  ],
+  "drawnProjects": [],
+  "totalRiskEnergyAvailable": 600,
+  "logs": [],
+  "globalLeaderboard": [
+    {
+      "name": "寸金里",
+      "score": 4633,
+      "roomId": "real-full-mw4eoxxx",
+      "recordedAt": 1793936856131,
+      "sessionId": "4dd3a3f7-105c-4fcf-a428-a3900a64d5ff"
+    },
+    {
+      "name": "产品测试社区",
+      "score": 3840,
+      "roomId": "real-full-mw4omb3h",
+      "recordedAt": 1793952884988,
+      "sessionId": "5af443dc-3f13-4028-a31d-13139b107e86"
+    },
+    {
+      "name": "聚沙塔",
+      "score": 3580,
+      "roomId": "real-full-mw4r3fk6",
+      "recordedAt": 1793957700865,
+      "sessionId": "a7da293c-0820-4b6f-9312-c1b1c2cd2cf4"
+    },
+    {
+      "name": "hj'",
+      "score": 1313,
+      "roomId": "123123",
+      "recordedAt": 1790680276077,
+      "sessionId": "ad377d79-b866-4658-9fbc-ad049c28a7c9"
+    },
+    {
+      "name": "d",
+      "score": 775,
+      "roomId": "123123",
+      "recordedAt": 1790782020024,
+      "sessionId": "09c75d8c-ddd2-47fa-95d6-6ecb5c8a81cd"
+    },
+    {
+      "name": "大富大贵",
+      "score": 465,
+      "roomId": "456456",
+      "recordedAt": 1790659616251,
+      "sessionId": "9c21a6bc-8844-41ab-87d3-344eb8e8d5e9"
+    },
+    {
+      "name": "djfkd",
+      "score": 251,
+      "roomId": "123123",
+      "recordedAt": 1790648252100,
+      "sessionId": "f42a0e7f-e2d7-4b5f-bde7-a24366c16a11"
+    }
+  ]
+}

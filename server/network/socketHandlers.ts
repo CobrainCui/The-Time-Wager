@@ -365,7 +365,7 @@ const broadcastRoomList = broadcastAdminRoomList;
 
 const MAX_ROOM_ID_LENGTH = 48;
 const MAX_PLAYER_NAME_LENGTH = 24;
-const MAX_ROOMS = 50;
+const MAX_ROOMS = 200;
 
 /**
  * 管理员解散的房间号在 TTL 内禁止再次加入/复用。
@@ -657,13 +657,13 @@ function allowInviteAction(
   const ip = clientIp(socket);
   if (!isGuest && accountId) {
     return (
-      allow(`invite:acc:${accountId}`, 12, 60_000) &&
-      allow(`invite:ip:${ip}`, 20, 60_000)
+      allow(`invite:acc:${accountId}`, 15, 60_000) &&
+      allow(`invite:ip:${ip}`, 300, 60_000)
     );
   }
   return (
-    allow(`invite:guest-ip:${ip}`, 6, 60_000) &&
-    allow(`invite:sock:${socket.id}`, 6, 60_000)
+    allow(`invite:guest-ip:${ip}`, 150, 60_000) &&
+    allow(`invite:sock:${socket.id}`, 10, 60_000)
   );
 }
 
