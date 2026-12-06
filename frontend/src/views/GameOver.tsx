@@ -4,6 +4,15 @@ import { GameState, Player } from "../types";
 import { socket } from "../socket";
 import { isAiPlayer } from "../utils/isAiPlayer";
 import {
+  FATE_SKETCH_PERSONA_COLORS,
+  getFateSketchPlayerDesc,
+} from "../config/personaConfig";
+import {
+  getPersonaDefaultImageSrc,
+  getPersonaImageDisplay,
+  getPersonaImageSlug,
+} from "../utils/gameImageDisplay";
+import {
   Chart as ChartJS,
   RadialLinearScale,
   PointElement,
@@ -23,11 +32,18 @@ import {
   buildPdfProjectBarChartData,
   PDF_PROJECT_BAR_COLORS,
 } from "../utils/playerManualPdfCharts";
-import { normalizePersonaScores } from "../utils/personaReport";
+import {
+  normalizePersonaScores,
+  NormalizedPersonaScores,
+  PERSONA_RADAR_LABELS,
+  sessionDimensionPercentiles,
+} from "../utils/personaReport";
 import {
   buildGameOverRadarDataset,
-  PersonaBehaviorProfile,
+  PersonaSecondaryHints,
 } from "../components/PersonaReportSections";
+import { PersonaPortraitImage } from "../components/PersonaPortraitImage";
+import { PersonaTypeModal } from "../components/PersonaTypeModal";
 import {
   PlayerTagBadge,
   TagDetailModal,
@@ -41,6 +57,7 @@ import {
   type FeedbackGameContext,
   type FeedbackItem,
 } from "../api/feedback";
+import { getPlayerAuthToken } from "../api/playerAuth";
 
 ChartJS.register(
   RadialLinearScale,
@@ -55,35 +72,79 @@ ChartJS.register(
   Title
 );
 
-/** 玩家端统一使用平台琥珀金图表色（人格判定与 PDF 导出暂对玩家端隐藏） */
 const REPORT_ACCENT = "#e5b85c";
+
+type ReviewTab = "persona" | "wealth" | "leaderboard";
+
+const DIMENSION_META: Array<{
+  key: keyof NormalizedPersonaScores;
+  label: string;
+}> = [
+  { key: "longTermism", label: PERSONA_RADAR_LABELS[0] },
+  { key: "shortTermism", label: PERSONA_RADAR_LABELS[1] },
+  { key: "riskTaking", label: PERSONA_RADAR_LABELS[2] },
+  { key: "ruleIntervention", label: PERSONA_RADAR_LABELS[3] },
+  { key: "socialConnection", label: PERSONA_RADAR_LABELS[4] },
+  { key: "resourceConversion", label: PERSONA_RADAR_LABELS[5] },
+];
 
 interface Props {
   game: GameState;
   me?: Player;
-  /** 保留入参以兼容上层调用（当前对玩家端隐藏人格立绘） */
   personaImages?: Record<string, number>;
   tagImages?: Record<string, number>;
   /** 主持嵌入：只展示公开排行，不展示个人统计块 */
   embed?: boolean;
 }
 
-export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = false }) => {
+export const GameOver: React.FC<Props> = ({
+  game,
+  me,
+  personaImages = {},
+  tagImages = {},
+  embed = false,
+}) => {
   const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
+  const [personaModalName, setPersonaModalName] = useState<string | null>(null);
+  const [reviewTab, setReviewTab] = useState<ReviewTab>(() =>
+    embed ? "leaderboard" : "persona"
+  );
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedbackMode, setFeedbackMode] = useState<"list" | "write">("list");
   const [feedbackInitialRating, setFeedbackInitialRating] = useState(0);
   const [hoverStar, setHoverStar] = useState(0);
   const [mySavedReview, setMySavedReview] = useState<FeedbackItem | null>(null);
   const [editingReview, setEditingReview] = useState<FeedbackItem | null>(null);
+
   /** 房主不在线时，任何在线真人都可以重开一局 */
   const roomOwner = game.players.find((p) => p.id === game.roomOwnerId);
-  const canRematch = Boolean(me) && (!roomOwner || roomOwner.id === me!.id || !roomOwner.connected);
+  const canRematch =
+    Boolean(me) && (!roomOwner || roomOwner.id === me!.id || !roomOwner.connected);
 
   const sortedPlayers = [...game.players].sort((a, b) => b.wealth - a.wealth);
   // AI 与真人平权：社区总财富按全部座位统计，AI 也可以成为首富。
   const totalWealth = game.players.reduce((s, p) => s + p.wealth, 0);
+  const leaderboard = game.globalLeaderboard ?? [];
+  const communityRankIdx = game.communityName
+    ? leaderboard.findIndex((e) => e.name === game.communityName)
+    : -1;
+  const communityRank = communityRankIdx >= 0 ? communityRankIdx + 1 : null;
+
   const myResult = me?.analysisResult;
+  const myPersonaName = myResult?.primaryPersona ?? "";
+  const myPersonaColor = myPersonaName
+    ? FATE_SKETCH_PERSONA_COLORS[myPersonaName] || REPORT_ACCENT
+    : REPORT_ACCENT;
+  const myPersonaDisplay = myPersonaName
+    ? getPersonaImageDisplay(myPersonaName, personaImages)
+    : null;
+  const myPersonaFallbackSrc = myPersonaName
+    ? getPersonaDefaultImageSrc(getPersonaImageSlug(myPersonaName))
+    : undefined;
+  const myPersonaDesc = myPersonaName
+    ? getFateSketchPlayerDesc(myPersonaName, myResult?.primaryPersonaDesc)
+    : "";
+
   const humanCount = game.players.filter((p) => !isAiPlayer(p)).length;
   const aiCount = game.players.length - humanCount;
   const modeLabel =
@@ -96,10 +157,12 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
     modeLabel,
     humanCount,
     aiCount,
+    ...(myPersonaName ? { personaName: myPersonaName } : {}),
   };
   const sessionKey = `${game.roomId}_${game.communityName ?? ""}_${totalWealth}`;
   const ownedSessionReview = getOwnedReviewForSession(sessionKey);
   const hasReviewedMatch = Boolean(mySavedReview || ownedSessionReview);
+  const isLoggedIn = Boolean(getPlayerAuthToken());
 
   const openQuickRate = (star: number) => {
     setEditingReview(null);
@@ -128,24 +191,37 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
     setFeedbackOpen(true);
   };
 
+  const jumpToLeaderboard = () => {
+    setReviewTab("leaderboard");
+    window.setTimeout(() => {
+      document
+        .getElementById("gameover-review-section")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 30);
+  };
+
   const normalizedScores = myResult ? normalizePersonaScores(myResult.scores) : null;
-  const wealthHistory = me?.wealthHistory?.length ? me.wealthHistory : [me?.wealth ?? 0];
+  const dimPercentiles =
+    me && normalizedScores ? sessionDimensionPercentiles(game.players, me.id) : null;
+  const wealthHistory = me?.wealthHistory?.length
+    ? me.wealthHistory
+    : [me?.wealth ?? 0];
 
   const radarData =
     me && normalizedScores
-      ? buildGameOverRadarDataset(normalizedScores, REPORT_ACCENT)
+      ? buildGameOverRadarDataset(normalizedScores, myPersonaColor)
       : null;
 
   const lineData = {
     labels: wealthHistory.map((_, i) => `R${i}`),
     datasets: [
       {
-        label: "财富曲线",
+        label: "财富",
         data: wealthHistory,
         borderColor: REPORT_ACCENT,
         backgroundColor: "rgba(229, 184, 92, 0.14)",
         borderWidth: 3,
-        pointRadius: 2,
+        pointRadius: 2.5,
         pointBackgroundColor: REPORT_ACCENT,
         tension: 0.35,
         fill: true,
@@ -153,7 +229,9 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
     ],
   };
 
-  const projectParticipation = me ? buildPdfProjectParticipationChart(game, me) : null;
+  const projectParticipation = me
+    ? buildPdfProjectParticipationChart(game, me)
+    : null;
   const projectBarData = projectParticipation
     ? buildPdfProjectBarChartData(projectParticipation)
     : null;
@@ -165,187 +243,236 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
         1
       )
     : 1;
-  const barStepSize = barMaxCount <= 4 ? 1 : barMaxCount <= 8 ? 2 : Math.ceil(barMaxCount / 4);
+  const barStepSize =
+    barMaxCount <= 4 ? 1 : barMaxCount <= 8 ? 2 : Math.ceil(barMaxCount / 4);
 
   const rankBadge = (i: number) => {
     if (i === 0) return { bg: "#f59e0b", color: "#000", text: "🥇" };
     if (i === 1) return { bg: "#94a3b8", color: "#000", text: "🥈" };
     if (i === 2) return { bg: "#cd7c32", color: "#fff", text: "🥉" };
-    return { bg: "#1f2937", color: "#6b7280", text: `${i + 1}` };
+    return { bg: "#1f2937", color: "#94a3b8", text: `${i + 1}` };
   };
 
+  const myTags = me?.matchTags ?? [];
+  const showShowcase = !embed && me && (myResult || myTags.length > 0);
+
   return (
-    <div className="gameover-page" style={{ minHeight: "100vh", background: "#070b14", padding: "2rem 1rem", overflowY: "auto" }}>
-      <div style={{ position: "fixed", inset: 0, pointerEvents: "none", background: "radial-gradient(ellipse at 30% 20%, rgba(245,158,11,0.06) 0%, transparent 50%), radial-gradient(ellipse at 70% 80%, rgba(168,85,247,0.06) 0%, transparent 50%)" }} />
+    <div
+      className="gameover-page"
+      style={{
+        minHeight: "100vh",
+        background: "#070b14",
+        padding: "1.35rem 1rem 4.5rem",
+        overflowY: "auto",
+      }}
+    >
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          pointerEvents: "none",
+          background:
+            "radial-gradient(ellipse at 30% 18%, rgba(245,158,11,0.06) 0%, transparent 50%), radial-gradient(ellipse at 70% 80%, rgba(168,85,247,0.06) 0%, transparent 50%)",
+        }}
+      />
 
-      <div style={{ maxWidth: "800px", margin: "0 auto", position: "relative" }}>
-        <div className="gameover-head animate-slideDown" style={{ textAlign: "center", marginBottom: "3rem" }}>
-          <h1
-            style={{
-              fontSize: "clamp(2.5rem, 10vw, 4.5rem)",
-              fontWeight: 900,
-              background: "linear-gradient(135deg, #f59e0b, #ef4444, #a855f7)",
-              WebkitBackgroundClip: "text",
-              WebkitTextFillColor: "transparent",
-              backgroundClip: "text",
-              lineHeight: 1,
-              marginBottom: "0.75rem",
-              letterSpacing: "-0.03em",
-            }}
-          >
-            GAME OVER
-          </h1>
-          <h2 style={{ fontSize: uiRem(1.15), fontWeight: 700, color: "white" }}>
-            社区：{game.communityName || "未命名"}
-          </h2>
-        </div>
-
-        <div
-          style={{
-            background: "rgba(245,158,11,0.06)",
-            border: "1px solid rgba(245,158,11,0.25)",
-            borderRadius: "1.25rem",
-            padding: "2rem",
-            textAlign: "center",
-            marginBottom: "2rem",
-            boxShadow: "0 0 40px rgba(245,158,11,0.1)",
-          }}
-        >
-          <div style={{ fontSize: uiRem(0.75), fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.2em", color: "var(--color-text-muted)", marginBottom: "0.75rem" }}>
-            本社区总财富
+      <div className="gameover-container">
+        {/* 第一层：顶部精简成绩条 */}
+        <header className="gameover-compact-head animate-slideDown">
+          <div className="gameover-compact-left">
+            <span className="gameover-eyebrow">GAME OVER</span>
+            <h1 className="gameover-community-name">
+              {game.communityName || "未命名社区"}
+            </h1>
           </div>
-          <div style={{ fontFamily: "var(--font-mono)", fontSize: "clamp(2.5rem, 12vw, 4rem)", fontWeight: 900, color: "#fbbf24", lineHeight: 1 }}>
-            {totalWealth}
-          </div>
-        </div>
-
-        <CommunityLeaderboard
-          entries={game.globalLeaderboard ?? []}
-          highlightName={game.communityName}
-        />
-
-        <div
-          style={{
-            background: "var(--color-bg-card)",
-            border: "1px solid var(--color-border)",
-            borderRadius: "1.25rem",
-            overflow: "hidden",
-            marginBottom: "2rem",
-          }}
-        >
-          <div style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--color-border)" }}>
-            <h3 style={{ fontWeight: 700, color: "white", fontSize: uiRem(1) }}>🏆 个人排行榜</h3>
-          </div>
-          {sortedPlayers.map((p, i) => {
-            const badge = rankBadge(i);
-            const isMe = p.id === me?.id;
-            return (
-              <div
-                key={p.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: "0.75rem",
-                  padding: "1rem 1.5rem",
-                  borderBottom: "1px solid rgba(255,255,255,0.04)",
-                  background: isMe ? "rgba(245,158,11,0.04)" : "transparent",
-                  flexWrap: "wrap",
-                }}
+          <div className="gameover-compact-right">
+            <div className="gameover-wealth-chip">
+              <span>社区总财富</span>
+              <strong>{totalWealth}</strong>
+            </div>
+            {communityRank !== null && (
+              <button
+                type="button"
+                className="gameover-rank-pill"
+                onClick={jumpToLeaderboard}
+                title="点击查看全服社区榜"
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", minWidth: 0 }}>
-                  <span style={{ width: "2rem", height: "2rem", borderRadius: "50%", background: badge.bg, color: badge.color, display: "flex", alignItems: "center", justifyContent: "center", fontSize: uiRem(0.85), fontWeight: 800, flexShrink: 0 }}>
-                    {badge.text}
-                  </span>
-                  <span style={{ fontWeight: isMe ? 700 : 500, fontSize: uiRem(1), color: isMe ? "#fbbf24" : "white" }}>
-                    {p.name}
-                  </span>
-                  {isAiPlayer(p) && (
-                    <span style={{ fontSize: uiRem(0.62), fontWeight: 700, padding: "0.15rem 0.45rem", borderRadius: "9999px", background: "rgba(56,189,248,0.12)", color: "#7dd3fc", border: "1px solid rgba(56,189,248,0.3)" }}>
-                      AI
-                    </span>
-                  )}
-                  {p.matchTags && p.matchTags.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
-                      {p.matchTags.map((tag) => (
-                        <PlayerTagBadge
-                          key={tag.id}
-                          tag={toBadgeVisualInput(tag)}
-                          tagImages={tagImages}
-                          size="xs"
-                          onClick={() => setSelectedTag({ id: tag.id, ownerName: p.name, awarded: tag })}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <span style={{ fontFamily: "var(--font-mono)", fontWeight: 800, fontSize: uiRem(1.25), color: isMe ? "#fbbf24" : "var(--color-text-secondary)", marginLeft: "auto" }}>
-                  {p.wealth}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+                全服第 {communityRank} 名 ›
+              </button>
+            )}
+          </div>
+        </header>
 
-        {!embed && me && (
-          <div style={{ marginBottom: "2rem" }}>
-            {me.matchTags && me.matchTags.length > 0 && (
-              <div
-                style={{
-                  background: "var(--color-bg-card)",
-                  border: "1px solid rgba(250, 204, 21, 0.28)",
-                  borderRadius: "1.25rem",
-                  padding: "1.15rem 1.25rem",
-                  marginBottom: "1rem",
-                }}
-              >
+        {/* 第二层：🏆 本局个人排行榜（首屏直达胜负） */}
+        <section className="gameover-rank-card" aria-label="个人排行榜">
+          <div className="gameover-card-head">
+            <h3>🏆 个人排行榜</h3>
+          </div>
+          <div>
+            {sortedPlayers.map((p, i) => {
+              const badge = rankBadge(i);
+              const isMe = !embed && p.id === me?.id;
+              const pPersona = p.analysisResult?.primaryPersona;
+              const pColor = pPersona
+                ? FATE_SKETCH_PERSONA_COLORS[pPersona] || "#60a5fa"
+                : "#60a5fa";
+              return (
                 <div
-                  style={{
-                    fontSize: uiRem(0.76),
-                    fontWeight: 800,
-                    letterSpacing: "0.08em",
-                    color: "#fde68a",
-                    marginBottom: "0.75rem",
-                  }}
+                  key={p.id}
+                  className={`gameover-rank-row${isMe ? " is-me" : ""}`}
                 >
-                  🏅 本局斩获称号
+                  <div className="gameover-rank-identity">
+                    <span
+                      className="gameover-rank-num"
+                      style={{ background: badge.bg, color: badge.color }}
+                    >
+                      {badge.text}
+                    </span>
+                    <span
+                      className="gameover-rank-name"
+                      style={{
+                        fontWeight: isMe ? 800 : 600,
+                        color: isMe ? "#fbbf24" : "#f8fafc",
+                      }}
+                    >
+                      {p.name}
+                    </span>
+                    {isAiPlayer(p) && (
+                      <span className="gameover-ai-chip">AI</span>
+                    )}
+                    {p.equippedTag && (
+                      <PlayerTagBadge
+                        tag={toBadgeVisualInput(p.equippedTag)}
+                        tagImages={tagImages}
+                        size="xs"
+                        onClick={() =>
+                          setSelectedTag({
+                            id: p.equippedTag!.id,
+                            ownerName: p.name,
+                            tier: p.equippedTag!.tier,
+                          })
+                        }
+                      />
+                    )}
+                    {pPersona && (
+                      <button
+                        type="button"
+                        className="gameover-persona-chip"
+                        onClick={() => setPersonaModalName(pPersona)}
+                        style={{
+                          background: `${pColor}1e`,
+                          color: pColor,
+                          borderColor: `${pColor}55`,
+                        }}
+                        title={`查看「${pPersona}」详情`}
+                      >
+                        {pPersona}
+                      </button>
+                    )}
+                  </div>
+                  <span
+                    className="gameover-rank-wealth"
+                    style={{ color: isMe ? "#fbbf24" : "var(--color-text-secondary)" }}
+                  >
+                    {p.wealth}
+                  </span>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
-                  {me.matchTags.map((tag) => (
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 第三层：✨ 我的本局画像（6类人格轻卡 + 本局斩获称号） */}
+        {showShowcase && (
+          <section
+            className={`gameover-showcase-grid${
+              myResult && myTags.length > 0 ? " has-both" : ""
+            }`}
+            aria-label="我的本局画像"
+          >
+            {myResult && myPersonaDisplay && (
+              <button
+                type="button"
+                className="gameover-persona-card"
+                onClick={() => setPersonaModalName(myPersonaName)}
+                style={{ borderColor: `${myPersonaColor}55` }}
+              >
+                <div className="gameover-persona-thumb">
+                  <PersonaPortraitImage
+                    src={myPersonaDisplay.src}
+                    alt={myPersonaName}
+                    fallbackSrc={
+                      myPersonaDisplay.source === "custom"
+                        ? myPersonaFallbackSrc
+                        : undefined
+                    }
+                    borderColor={`${myPersonaColor}55`}
+                  />
+                </div>
+                <div className="gameover-persona-info">
+                  <div className="gameover-persona-kicker">本局人格</div>
+                  <div
+                    className="gameover-persona-name"
+                    style={{ color: myPersonaColor }}
+                  >
+                    {myPersonaName}
+                  </div>
+                  {myPersonaDesc && (
+                    <p className="gameover-persona-desc">{myPersonaDesc}</p>
+                  )}
+                  <span className="gameover-persona-more">看大图 ›</span>
+                </div>
+              </button>
+            )}
+
+            {myTags.length > 0 && (
+              <div className="gameover-tags-card">
+                <div className="gameover-tags-kicker">🏅 本局称号</div>
+                <div className="gameover-tags-list">
+                  {myTags.map((tag) => (
                     <div
                       key={tag.id}
-                      onClick={() => setSelectedTag({ id: tag.id, ownerName: me.name, awarded: tag })}
+                      onClick={() =>
+                        setSelectedTag({
+                          id: tag.id,
+                          ownerName: me!.name,
+                          awarded: tag,
+                        })
+                      }
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setSelectedTag({ id: tag.id, ownerName: me.name, awarded: tag });
+                          setSelectedTag({
+                            id: tag.id,
+                            ownerName: me!.name,
+                            awarded: tag,
+                          });
                         }
                       }}
+                      className="gameover-tag-item"
                       style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "0.38rem",
-                        padding: "0.75rem 0.9rem",
-                        borderRadius: tag.category === "serious" ? "0.65rem" : "1rem",
-                        background: `linear-gradient(135deg, ${tag.color}18, rgba(15, 23, 42, 0.65))`,
-                        border: `1px solid ${tag.color}55`,
-                        cursor: "pointer",
+                        borderRadius:
+                          tag.category === "serious" ? "0.65rem" : "0.95rem",
+                        background: `linear-gradient(135deg, ${tag.color}18, rgba(15, 23, 42, 0.7))`,
+                        borderColor: `${tag.color}55`,
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                        <PlayerTagBadge tag={toBadgeVisualInput(tag)} tagImages={tagImages} size="md" />
+                      <div className="gameover-tag-item-head">
+                        <PlayerTagBadge
+                          tag={toBadgeVisualInput(tag)}
+                          tagImages={tagImages}
+                          size="md"
+                        />
                         {tag.upgraded && (
-                          <span style={{ fontSize: uiRem(0.75), color: "#fde047", fontWeight: 700 }}>
-                            ✨ 升级！已进阶至{tierLabel(tag.tier)}
+                          <span className="gameover-tag-upgrade">
+                            ✨ 升至{tierLabel(tag.tier)}
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: uiRem(0.84), color: "#f1f5f9", lineHeight: 1.5 }}>
-                        {tag.blurb}
-                      </div>
-                      <div style={{ fontSize: uiRem(0.76), color: "#bae6fd" }}>
+                      <div className="gameover-tag-blurb">{tag.blurb}</div>
+                      <div className="gameover-tag-evidence">
                         依据：{tag.evidence}
                       </div>
                     </div>
@@ -353,174 +480,18 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
                 </div>
               </div>
             )}
-
-            {/* 1. 行为六维雷达图与各维度倾向 */}
-            {normalizedScores && radarData && (
-              <div
-                style={{
-                  background: "var(--color-bg-card)",
-                  border: "1px solid var(--color-border)",
-                  borderRadius: "1.25rem",
-                  padding: "1.5rem",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.75rem",
-                  marginBottom: "1rem",
-                }}
-              >
-                <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)" }}>
-                  🧭 本局行为六维雷达图
-                </div>
-                <PersonaBehaviorProfile
-                  scores={normalizedScores}
-                  game={game}
-                  meId={me.id}
-                  accent={REPORT_ACCENT}
-                />
-                <div style={{ height: "240px", marginTop: "0.75rem" }} aria-label="行为六维雷达图">
-                  <Radar
-                    data={radarData}
-                    options={{
-                      responsive: true,
-                      maintainAspectRatio: false,
-                      plugins: { legend: { display: false } },
-                      scales: {
-                        r: {
-                          min: 0,
-                          max: 100,
-                          ticks: { display: false },
-                          pointLabels: { font: { size: 11 }, color: "#cbd5e1" },
-                          grid: { color: "rgba(255,255,255,0.08)" },
-                          angleLines: { color: "rgba(255,255,255,0.08)" },
-                        },
-                      },
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* 2. 本局财富变化曲线 */}
-            <div style={{ background: "var(--color-bg-card)", border: "1px solid var(--color-border)", borderRadius: "1.25rem", padding: "1.25rem", marginBottom: "1rem" }}>
-              <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)", marginBottom: "0.75rem" }}>
-                📈 财富曲线
-              </div>
-              <div style={{ height: "180px" }} aria-label="本局财富变化曲线">
-                <Line
-                  data={lineData}
-                  options={{
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: { legend: { display: false } },
-                    scales: {
-                      x: { ticks: { color: "#94a3b8", font: { size: 11 } }, grid: { display: false } },
-                      y: { ticks: { color: "#94a3b8", font: { size: 11 } }, grid: { color: "rgba(255,255,255,0.06)" } },
-                    },
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* 3. 三色项目结局柱状图 */}
-            {projectParticipation && projectBarData && (
-              <div style={{ background: "var(--color-bg-card)", border: "1px solid var(--color-border)", borderRadius: "1.25rem", padding: "1.25rem", marginBottom: "1rem" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.85rem" }}>
-                  <div style={{ fontSize: uiRem(0.74), fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", color: "var(--color-text-muted)" }}>
-                    📊 参与项目结局统计
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", fontSize: uiRem(0.78), fontWeight: 700 }}>
-                    <span style={{ color: "#93c5fd" }}>
-                      ● 未完成 {projectParticipation.unfinished.length}
-                    </span>
-                    <span style={{ color: "#6ee7b7" }}>
-                      ● 恰好完成 {projectParticipation.completed.length}
-                    </span>
-                    <span style={{ color: "#fca5a5" }}>
-                      ● 投资失败 {projectParticipation.exploded.length}
-                    </span>
-                  </div>
-                </div>
-                <div style={{ height: "190px" }} aria-label="参与项目三种结局三色柱状图">
-                  <Bar
-                    data={projectBarData}
-                    options={{
-                      responsive: true,
-                      maintainAspectRatio: false,
-                      plugins: { legend: { display: false } },
-                      scales: {
-                        x: {
-                          ticks: { color: "#e2e8f0", font: { size: 12, weight: 700 } },
-                          grid: { display: false },
-                        },
-                        y: {
-                          beginAtZero: true,
-                          max: barMaxCount,
-                          ticks: {
-                            stepSize: barStepSize,
-                            color: "#94a3b8",
-                            font: { size: 11 },
-                            precision: 0,
-                          },
-                          grid: { color: "rgba(255,255,255,0.06)" },
-                        },
-                      },
-                    }}
-                  />
-                </div>
-                {(projectParticipation.unfinished.length > 0 ||
-                  projectParticipation.completed.length > 0 ||
-                  projectParticipation.exploded.length > 0) && (
-                  <div style={{ marginTop: "0.85rem", display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: uiRem(0.8), color: "var(--color-text-secondary)" }}>
-                    {projectParticipation.completed.length > 0 && (
-                      <div>
-                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[1] }}>恰好完成：</strong>
-                        {projectParticipation.completed.join("、")}
-                      </div>
-                    )}
-                    {projectParticipation.unfinished.length > 0 && (
-                      <div>
-                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[0] }}>未完成：</strong>
-                        {projectParticipation.unfinished.join("、")}
-                      </div>
-                    )}
-                    {projectParticipation.exploded.length > 0 && (
-                      <div>
-                        <strong style={{ color: PDF_PROJECT_BAR_COLORS[2] }}>投资失败：</strong>
-                        {projectParticipation.exploded.join("、")}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          </section>
         )}
 
+        {/* 第四层：⭐ 评价 + 🔄 再来一局（黄金操作带） */}
         {!embed && (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.75rem" }}>
-            <div style={{ display: "flex", justifyContent: "center", gap: "1rem", flexWrap: "wrap", width: "100%" }}>
-              {canRematch && (
-                <button
-                  onClick={() => socket.emit("playerRematch")}
-                  className="btn"
-                  type="button"
-                  title="同一房间回到等待房，重新选人数和难度"
-                  style={{
-                    background: "rgba(255,255,255,0.06)",
-                    border: "1px solid var(--color-border)",
-                    color: "var(--color-text-primary)",
-                    minWidth: "10rem",
-                  }}
-                >
-                  🔄 再来一局
-                </button>
-              )}
-            </div>
-
-            <div className="gameover-feedback-card">
+          <section className="gameover-action-zone" aria-label="本局操作">
+            <div className="gameover-feedback-card is-prominent">
               {hasReviewedMatch ? (
                 <>
-                  <div className="gameover-feedback-title">✓ 已提交本局评价，感谢你的反馈</div>
+                  <div className="gameover-feedback-title">
+                    ✓ 已评价，谢谢！
+                  </div>
                   <div className="gameover-feedback-actions">
                     <button
                       type="button"
@@ -532,25 +503,27 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
                       }}
                       onClick={openFeedbackList}
                     >
-                      查看玩家口碑
+                      查看口碑
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       style={{
-                        background: "rgba(201,151,58,0.14)",
-                        border: "1px solid rgba(201,151,58,0.45)",
+                        background: "rgba(201,151,58,0.16)",
+                        border: "1px solid rgba(201,151,58,0.5)",
                         color: "var(--color-gold)",
                       }}
                       onClick={openEditOwnReview}
                     >
-                      {mySavedReview ? "修改我的评价" : "查看 / 修改"}
+                      {mySavedReview ? "修改评价" : "查看 / 修改"}
                     </button>
                   </div>
                 </>
               ) : (
                 <>
-                  <div className="gameover-feedback-title">这局玩得怎么样？点星星留下真实评价</div>
+                  <div className="gameover-feedback-title">
+                    这局玩得怎么样？点颗星吧
+                  </div>
                   <div
                     className="gameover-feedback-stars"
                     role="group"
@@ -561,7 +534,9 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
                       <button
                         key={star}
                         type="button"
-                        className={`gameover-feedback-star${hoverStar >= star ? " is-lit" : ""}`}
+                        className={`gameover-feedback-star${
+                          hoverStar >= star ? " is-lit" : ""
+                        }`}
                         aria-label={`打 ${star} 星并写评价`}
                         onMouseEnter={() => setHoverStar(star)}
                         onFocus={() => setHoverStar(star)}
@@ -577,20 +552,299 @@ export const GameOver: React.FC<Props> = ({ game, me, tagImages = {}, embed = fa
                     className="gameover-feedback-wall-link"
                     onClick={openFeedbackList}
                   >
-                    看看其他玩家怎么评 →
+                    看看大家怎么评 →
                   </button>
                 </>
               )}
             </div>
-          </div>
+
+            {canRematch && (
+              <button
+                onClick={() => socket.emit("playerRematch")}
+                className="btn gameover-rematch-btn"
+                type="button"
+                title="回到同一房间重选人数和难度"
+              >
+                🔄 再来一局
+              </button>
+            )}
+          </section>
         )}
+
+        {/* 第五层：🔍 深度复盘区（方式 A：默认展开首标签） */}
+        <section
+          id="gameover-review-section"
+          className="gameover-review-box"
+          aria-label="本局复盘"
+        >
+          {!embed && (
+            <div className="gameover-review-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={reviewTab === "persona"}
+                className={`gameover-review-tab${
+                  reviewTab === "persona" ? " is-active" : ""
+                }`}
+                onClick={() => setReviewTab("persona")}
+              >
+                📊 行为六维
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={reviewTab === "wealth"}
+                className={`gameover-review-tab${
+                  reviewTab === "wealth" ? " is-active" : ""
+                }`}
+                onClick={() => setReviewTab("wealth")}
+              >
+                📈 财富与项目
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={reviewTab === "leaderboard"}
+                className={`gameover-review-tab${
+                  reviewTab === "leaderboard" ? " is-active" : ""
+                }`}
+                onClick={() => setReviewTab("leaderboard")}
+              >
+                🌍 全服社区榜
+              </button>
+            </div>
+          )}
+
+          {!embed && reviewTab === "persona" && (
+            <div className="gameover-review-body">
+              {normalizedScores && radarData ? (
+                <>
+                  <div className="gameover-radar-split">
+                    <div
+                      className="gameover-radar-wrap"
+                      aria-label="行为六维雷达图"
+                    >
+                      <Radar
+                        data={radarData}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          plugins: { legend: { display: false } },
+                          scales: {
+                            r: {
+                              min: 0,
+                              max: 100,
+                              ticks: { display: false },
+                              pointLabels: {
+                                font: { size: 11 },
+                                color: "#cbd5e1",
+                              },
+                              grid: { color: "rgba(255,255,255,0.08)" },
+                              angleLines: { color: "rgba(255,255,255,0.08)" },
+                            },
+                          },
+                        }}
+                      />
+                    </div>
+
+                    <div className="gameover-dim-grid">
+                      {DIMENSION_META.map(({ key, label }) => {
+                        const val = Math.round(
+                          Math.min(100, Math.max(0, normalizedScores[key]))
+                        );
+                        const pct = dimPercentiles?.[key];
+                        return (
+                          <div key={key} className="gameover-dim-cell">
+                            <div className="gameover-dim-label">{label}</div>
+                            <div className="gameover-dim-nums">
+                              <strong>{val}</strong>
+                              {pct != null && <span>超 {pct}%</span>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {myResult && (
+                    <PersonaSecondaryHints
+                      result={myResult}
+                      onOpenPersona={(name) => setPersonaModalName(name)}
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="gameover-empty-note">暂无行为数据</div>
+              )}
+            </div>
+          )}
+
+          {!embed && reviewTab === "wealth" && (
+            <div className="gameover-review-body gameover-wealth-stack">
+              <div>
+                <div className="gameover-subchart-title">📈 财富曲线</div>
+                <div style={{ height: "170px" }} aria-label="本局财富变化曲线">
+                  <Line
+                    data={lineData}
+                    options={{
+                      responsive: true,
+                      maintainAspectRatio: false,
+                      plugins: { legend: { display: false } },
+                      scales: {
+                        x: {
+                          ticks: { color: "#94a3b8", font: { size: 11 } },
+                          grid: { display: false },
+                        },
+                        y: {
+                          ticks: { color: "#94a3b8", font: { size: 11 } },
+                          grid: { color: "rgba(255,255,255,0.06)" },
+                        },
+                      },
+                    }}
+                  />
+                </div>
+              </div>
+
+              {projectParticipation && projectBarData && (
+                <div>
+                  <div className="gameover-subchart-head">
+                    <span className="gameover-subchart-title">
+                      📊 参与项目结局
+                    </span>
+                    <div className="gameover-project-legend">
+                      <span style={{ color: "#93c5fd" }}>
+                        ● 未完成 {projectParticipation.unfinished.length}
+                      </span>
+                      <span style={{ color: "#6ee7b7" }}>
+                        ● 恰好完成 {projectParticipation.completed.length}
+                      </span>
+                      <span style={{ color: "#fca5a5" }}>
+                        ● 投资失败 {projectParticipation.exploded.length}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    style={{ height: "175px" }}
+                    aria-label="参与项目三种结局三色柱状图"
+                  >
+                    <Bar
+                      data={projectBarData}
+                      options={{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                          x: {
+                            ticks: {
+                              color: "#e2e8f0",
+                              font: { size: 12, weight: 700 },
+                            },
+                            grid: { display: false },
+                          },
+                          y: {
+                            beginAtZero: true,
+                            max: barMaxCount,
+                            ticks: {
+                              stepSize: barStepSize,
+                              color: "#94a3b8",
+                              font: { size: 11 },
+                              precision: 0,
+                            },
+                            grid: { color: "rgba(255,255,255,0.06)" },
+                          },
+                        },
+                      }}
+                    />
+                  </div>
+                  {(projectParticipation.unfinished.length > 0 ||
+                    projectParticipation.completed.length > 0 ||
+                    projectParticipation.exploded.length > 0) && (
+                    <div
+                      style={{
+                        marginTop: "0.75rem",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.3rem",
+                        fontSize: uiRem(0.8),
+                        color: "var(--color-text-secondary)",
+                      }}
+                    >
+                      {projectParticipation.completed.length > 0 && (
+                        <div>
+                          <strong style={{ color: PDF_PROJECT_BAR_COLORS[1] }}>
+                            恰好完成：
+                          </strong>
+                          {projectParticipation.completed.join("、")}
+                        </div>
+                      )}
+                      {projectParticipation.unfinished.length > 0 && (
+                        <div>
+                          <strong style={{ color: PDF_PROJECT_BAR_COLORS[0] }}>
+                            未完成：
+                          </strong>
+                          {projectParticipation.unfinished.join("、")}
+                        </div>
+                      )}
+                      {projectParticipation.exploded.length > 0 && (
+                        <div>
+                          <strong style={{ color: PDF_PROJECT_BAR_COLORS[2] }}>
+                            投资失败：
+                          </strong>
+                          {projectParticipation.exploded.join("、")}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(embed || reviewTab === "leaderboard") && (
+            <div className="gameover-review-body">
+              <CommunityLeaderboard
+                entries={leaderboard}
+                highlightName={game.communityName}
+                emptyMessage="暂无全服社区记录"
+                embedded
+              />
+            </div>
+          )}
+
+          {!embed && (
+            <div className="gameover-archive-note">
+              {isLoggedIn
+                ? "战绩已存进个人展馆"
+                : "登录后可保存战绩和称号"}
+            </div>
+          )}
+        </section>
       </div>
+
+      {!embed && !hasReviewedMatch && (
+        <button
+          type="button"
+          className="gameover-rate-fab"
+          onClick={() => openQuickRate(0)}
+          aria-label="给这局打分"
+        >
+          ★ 给这局打分
+        </button>
+      )}
 
       <TagDetailModal
         selection={selectedTag}
         tagImages={tagImages}
+        variant={selectedTag?.awarded ? "full" : "brief"}
         onClose={() => setSelectedTag(null)}
       />
+
+      {personaModalName && (
+        <PersonaTypeModal
+          personaName={personaModalName}
+          personaImages={personaImages}
+          onClose={() => setPersonaModalName(null)}
+        />
+      )}
 
       {!embed && (
         <FeedbackWall

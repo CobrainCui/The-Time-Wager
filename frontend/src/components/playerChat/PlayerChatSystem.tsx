@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GameState, Player, Transaction } from "../../types";
+import { EquippedTagView, GameState, Player, Transaction } from "../../types";
 import { socket } from "../../socket";
 import type { ChatMessage, ChatThread } from "./types";
 import {
@@ -48,6 +48,7 @@ import {
   sortCollapsedPeerIds,
   summarizeDockAttention,
 } from "./chatDockAttention";
+import { TagDetailModal, type TagDetailSelection } from "../PlayerTagBadge";
 
 /** 乐观气泡超时未对账则标为发送失败 */
 const OPTIMISTIC_TIMEOUT_MS = 8_000;
@@ -74,8 +75,9 @@ function optimisticMessage(peerId: string, amount: number, note: string, clientT
 export const PlayerChatSystem: React.FC<{
   game: GameState;
   me: Player;
+  tagImages?: Record<string, number>;
   readOnly?: boolean;
-}> = ({ game, me, readOnly = false }) => {
+}> = ({ game, me, tagImages = {}, readOnly = false }) => {
   const gameRef = useRef(game);
   gameRef.current = game;
 
@@ -102,16 +104,21 @@ export const PlayerChatSystem: React.FC<{
   const [flashPeerId, setFlashPeerId] = useState<string | null>(null);
   const [inboxFlash, setInboxFlash] = useState(false);
   const [dockPreviewHint, setDockPreviewHint] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
   const attentionFlashTimerRef = useRef<number | null>(null);
   const previewHintTimerRef = useRef<number | null>(null);
   const inboxNotifyFlashTimerRef = useRef<number | null>(null);
   const [seenRevision, setSeenRevision] = useState(0);
 
+  const handleInspectTag = useCallback((tag: EquippedTagView, ownerName: string) => {
+    setSelectedTag({ id: tag.id, ownerName, tier: tag.tier });
+  }, []);
+
   const peerSignature = useMemo(
     () =>
       game.players
         .filter((p) => p.id !== me.id)
-        .map((p) => `${p.id}\t${p.name}`)
+        .map((p) => `${p.id}\t${p.name}\t${p.equippedTag?.id ?? ""}\t${p.equippedTag?.tier ?? 0}`)
         .join("\n"),
     [game.players, me.id]
   );
@@ -1094,6 +1101,7 @@ export const PlayerChatSystem: React.FC<{
               isMe: p.id === me.id,
               isAI: isAiPlayer(p),
               connected: p.connected,
+              equippedTag: p.equippedTag ?? null,
             }));
             return (
               <GroupChatPanel
@@ -1105,6 +1113,8 @@ export const PlayerChatSystem: React.FC<{
                 aiChatStatuses={
                   thread.groupId ? game.aiChatStatuses?.[`group:${thread.groupId}`] : undefined
                 }
+                tagImages={tagImages}
+                onInspectTag={handleInspectTag}
                 onCollapse={getCollapseHandler(playerId, thread.playerName)}
                 onLeaveGroup={
                   thread.groupKind === "custom" && thread.groupId
@@ -1118,6 +1128,7 @@ export const PlayerChatSystem: React.FC<{
               />
             );
           }
+          const peerPlayer = game.players.find((p) => p.id === playerId);
           return (
             <ExpandedChatDockPanel
               key={playerId}
@@ -1138,6 +1149,9 @@ export const PlayerChatSystem: React.FC<{
               onComposerBlur={onComposerBlur}
               onComposerImeChange={onComposerImeChange}
               aiChatStatuses={game.aiChatStatuses?.[`peer:${playerId}`]}
+              peerEquippedTag={peerPlayer?.equippedTag ?? null}
+              tagImages={tagImages}
+              onInspectTag={handleInspectTag}
               readOnly={readOnly}
             />
           );
@@ -1220,6 +1234,12 @@ export const PlayerChatSystem: React.FC<{
           onCreate={handleCreateGroup}
         />
       )}
+      <TagDetailModal
+        selection={selectedTag}
+        tagImages={tagImages}
+        variant="brief"
+        onClose={() => setSelectedTag(null)}
+      />
     </div>
   );
 };

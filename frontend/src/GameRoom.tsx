@@ -435,7 +435,7 @@ export default function GameRoom({
           embed={uiLocked}
         />
       );
-      case "SETTLEMENT":      return <Settlement game={game} me={me} embed={uiLocked} />;
+      case "SETTLEMENT":      return <Settlement game={game} me={me} tagImages={tagImages} embed={uiLocked} />;
       case "AUCTION":         return <AuctionView game={game} me={me} buffImages={buffImages} embed={uiLocked} />;
       case "COMMUNITY_NAMING":return <CommunityNaming game={game} me={me} embed={uiLocked} />;
       case "GAME_OVER":       return (
@@ -527,7 +527,7 @@ export default function GameRoom({
         )}
         {!embed && !readOnly && <RuleAgentChat />}
         {!embed && showTransactionOverlay && game.phase !== "COMMUNITY_NAMING" && (
-          <PlayerChatSystem game={game} me={me} readOnly={readOnly} />
+          <PlayerChatSystem game={game} me={me} tagImages={tagImages} readOnly={readOnly} />
         )}
         {!embed && (
           <>

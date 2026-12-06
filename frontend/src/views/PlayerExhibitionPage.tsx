@@ -5,12 +5,15 @@ import {
   fetchCurrentPlayerProfile,
   fetchMySessionReplay,
   fetchMySessions,
+  getPlayerAuthToken,
   setEquippedTag,
+  setOnlineDiscoverable,
   updatePlayerNickname,
   type AccountMatchStats,
   type PlayerAccount,
   type PlayerHistorySessionItem,
 } from "../api/playerAuth";
+import { socket } from "../socket";
 import {
   FUN_TAGS,
   SERIOUS_TAGS,
@@ -94,6 +97,7 @@ export const PlayerExhibitionPage: React.FC<Props> = ({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [pwdSaving, setPwdSaving] = useState(false);
   const [pwdFeedback, setPwdFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
   useEffect(() => {
@@ -140,6 +144,22 @@ export const PlayerExhibitionPage: React.FC<Props> = ({
       setError(err instanceof Error ? err.message : "切换佩戴招牌失败");
     } finally {
       setEquipBusyId(null);
+    }
+  };
+
+  const handleTogglePrivacy = async () => {
+    if (!account || privacyBusy) return;
+    setPrivacyBusy(true);
+    try {
+      const updated = await setOnlineDiscoverable(!account.onlineDiscoverable);
+      onAccountUpdated(updated);
+      socket.emit("presenceSync", {
+        playerAuthToken: getPlayerAuthToken() ?? undefined,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "设置失败，请重试");
+    } finally {
+      setPrivacyBusy(false);
     }
   };
 
@@ -681,6 +701,27 @@ export const PlayerExhibitionPage: React.FC<Props> = ({
                     {pwdSaving ? "修改中…" : "确认修改密码"}
                   </button>
                 </form>
+
+                <div className="exhibition-settings-privacy">
+                  <div>
+                    <strong>在线约局可见</strong>
+                    <p>
+                      {account.onlineDiscoverable
+                        ? "别人能看到你在线并邀你进局"
+                        : "默认关闭，开启后可被邀进局"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(account.onlineDiscoverable)}
+                    disabled={privacyBusy}
+                    className={`online-switch${account.onlineDiscoverable ? " is-on" : ""}`}
+                    onClick={() => void handleTogglePrivacy()}
+                  >
+                    <span className="online-switch-thumb" />
+                  </button>
+                </div>
 
                 <div className="exhibition-settings-logout">
                   <div>

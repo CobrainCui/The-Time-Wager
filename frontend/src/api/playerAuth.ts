@@ -22,6 +22,7 @@ export interface PlayerAccount {
   tagLastEarnedAt?: Record<string, number>;
   equippedTagId?: string | null;
   equippedTag?: EquippedTagView | null;
+  onlineDiscoverable?: boolean;
 }
 
 export interface PlayerHistorySessionItem {
@@ -152,6 +153,17 @@ export async function setEquippedTag(tagId: string | null): Promise<PlayerAccoun
     body: JSON.stringify({ tagId }),
   });
   if (!res.ok) throw new Error(await parseErrorMessage(res, "切换佩戴招牌失败"));
+  const data = (await res.json()) as { account: PlayerAccount };
+  return data.account;
+}
+
+export async function setOnlineDiscoverable(onlineDiscoverable: boolean): Promise<PlayerAccount> {
+  const res = await fetch(`${BACKEND_URL}/api/player/privacy`, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ onlineDiscoverable }),
+  });
+  if (!res.ok) throw new Error(await parseErrorMessage(res, "更新在线可见设置失败"));
   const data = (await res.json()) as { account: PlayerAccount };
   return data.account;
 }

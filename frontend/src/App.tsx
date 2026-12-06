@@ -1,15 +1,30 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { socket } from "./socket";
 import { GameState } from "./types";
 import GameRoom from "./GameRoom";
 import { DeviceClaimWait } from "./views/DeviceClaimWait";
 import { Lobby } from "./views/Lobby";
 import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
-import { clearGameSession, loadGameSession, markGameSessionSuspended, saveReconnectToken } from "./gameSession";
-import { fetchTagImageVersions, getPlayerAuthToken } from "./api/playerAuth";
+import {
+  clearGameSession,
+  loadGameSession,
+  markGameSessionSuspended,
+  saveGameSession,
+  saveReconnectToken,
+} from "./gameSession";
+import {
+  fetchCurrentPlayer,
+  fetchTagImageVersions,
+  getPlayerAuthToken,
+} from "./api/playerAuth";
 import { ConnectionGate } from "./components/ConnectionGate";
 import { useSocketConnection } from "./hooks/useSocketConnection";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import {
+  RoomInviteToast,
+  type IncomingRoomInvite,
+} from "./components/RoomInviteToast";
+import { loadGuestOnlineVisible } from "./components/OnlinePlayersPanel";
 
 function tryRejoinFromSession() {
   const session = loadGameSession();
@@ -19,6 +34,24 @@ function tryRejoinFromSession() {
     name: session.playerName,
     reconnectToken: session.reconnectToken,
     playerAuthToken: getPlayerAuthToken() ?? undefined,
+  });
+}
+
+function loadCachedPlayerNickname(): string {
+  try {
+    return (localStorage.getItem("gydd_nickname") || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function syncInitialPresence(fallbackAccountNick = "") {
+  const token = getPlayerAuthToken() ?? undefined;
+  const nick = loadCachedPlayerNickname() || fallbackAccountNick;
+  socket.emit("presenceSync", {
+    playerAuthToken: token,
+    guestName: nick,
+    ...(!token ? { guestVisible: loadGuestOnlineVisible() && Boolean(nick) } : {}),
   });
 }
 
@@ -37,6 +70,19 @@ function App() {
     roomId: string;
     playerName: string;
   } | null>(null);
+  const [incomingInvite, setIncomingInvite] = useState<IncomingRoomInvite | null>(null);
+  const [inviteAcceptBusy, setInviteAcceptBusy] = useState(false);
+
+  const gameRef = useRef<GameState | null>(null);
+  const myPlayerIdRef = useRef<string>("");
+  const inviteAcceptBusyRef = useRef(false);
+  const accountNickRef = useRef("");
+
+  useEffect(() => {
+    gameRef.current = game;
+    myPlayerIdRef.current = myPlayerId;
+    inviteAcceptBusyRef.current = inviteAcceptBusy;
+  }, [game, myPlayerId, inviteAcceptBusy]);
 
   useEffect(() => {
     if (!playerNotify) return;
@@ -45,11 +91,16 @@ function App() {
   }, [playerNotify?.seq]);
 
   useEffect(() => {
-    const onConnect = () => tryRejoinFromSession();
+    const onConnect = () => {
+      syncInitialPresence(accountNickRef.current);
+      tryRejoinFromSession();
+    };
 
     const onGameUpdate = (newGame: GameState) => setGame(newGame);
     const onPlayerJoined = ({ playerId, reconnectToken }: { playerId: string; reconnectToken?: string }) => {
       setDeviceClaimWait(null);
+      setInviteAcceptBusy(false);
+      setIncomingInvite(null);
       setMyPlayerId(playerId);
       markGameSessionSuspended(false);
       if (reconnectToken) saveReconnectToken(reconnectToken);
@@ -126,7 +177,53 @@ function App() {
     const onSyncPersonaImages = (images: Record<string, number>) => setPersonaImages(images);
     const onSyncTagImages = (images: Record<string, number>) => setTagImages(images);
 
+    const onRoomInviteReceived = (payload: IncomingRoomInvite) => {
+      const curGame = gameRef.current;
+      if (curGame && curGame.phase !== "ROOM_WAITING") return;
+      if (!payload?.inviteId || !payload?.roomId) return;
+      setIncomingInvite(payload);
+    };
+    const onRoomInviteAccepted = ({ roomId }: { roomId?: string }) => {
+      if (!roomId) {
+        setInviteAcceptBusy(false);
+        return;
+      }
+      const curGame = gameRef.current;
+      const curMe = curGame?.players.find((p) => p.id === myPlayerIdRef.current);
+      const resolvedName =
+        curMe?.name ||
+        accountNickRef.current ||
+        loadCachedPlayerNickname() ||
+        `玩家${Math.floor(1000 + Math.random() * 9000)}`;
+      saveGameSession(roomId, resolvedName);
+      const session = loadGameSession();
+      socket.emit("joinGame", {
+        roomId,
+        name: resolvedName,
+        reconnectToken: session?.roomId === roomId ? session.reconnectToken : undefined,
+        playerAuthToken: getPlayerAuthToken() ?? undefined,
+      });
+    };
+    const onRoomInviteError = (payload: { message?: string; targetPresenceId?: string }) => {
+      if (inviteAcceptBusyRef.current) {
+        setInviteAcceptBusy(false);
+        setIncomingInvite(null);
+        if (payload?.message) {
+          setPlayerNotify({ seq: Date.now(), text: payload.message });
+        }
+      }
+    };
+
     let cancelled = false;
+    fetchCurrentPlayer()
+      .then((acc) => {
+        if (cancelled || !acc) return;
+        accountNickRef.current = acc.nickname;
+        if (socket.connected) syncInitialPresence(acc.nickname);
+      })
+      .catch(() => {
+        /* ignore */
+      });
     fetchTagImageVersions()
       .then((versions) => {
         if (!cancelled && Object.keys(versions).length > 0) {
@@ -154,8 +251,14 @@ function App() {
     socket.on("syncBuffImages", onSyncBuffImages);
     socket.on("syncPersonaImages", onSyncPersonaImages);
     socket.on("syncTagImages", onSyncTagImages);
+    socket.on("roomInviteReceived", onRoomInviteReceived);
+    socket.on("roomInviteAccepted", onRoomInviteAccepted);
+    socket.on("roomInviteError", onRoomInviteError);
 
-    if (socket.connected) tryRejoinFromSession();
+    if (socket.connected) {
+      syncInitialPresence(accountNickRef.current);
+      tryRejoinFromSession();
+    }
 
     return () => {
       cancelled = true;
@@ -176,6 +279,9 @@ function App() {
       socket.off("syncBuffImages", onSyncBuffImages);
       socket.off("syncPersonaImages", onSyncPersonaImages);
       socket.off("syncTagImages", onSyncTagImages);
+      socket.off("roomInviteReceived", onRoomInviteReceived);
+      socket.off("roomInviteAccepted", onRoomInviteAccepted);
+      socket.off("roomInviteError", onRoomInviteError);
     };
   }, []);
 
@@ -207,6 +313,20 @@ function App() {
     });
   };
 
+  const handleAcceptInvite = useCallback((invite: IncomingRoomInvite) => {
+    setInviteAcceptBusy(true);
+    socket.emit("respondRoomInvite", { inviteId: invite.inviteId, accept: true });
+  }, []);
+
+  const handleDeclineInvite = useCallback((invite: IncomingRoomInvite) => {
+    socket.emit("respondRoomInvite", { inviteId: invite.inviteId, accept: false });
+    setIncomingInvite(null);
+  }, []);
+
+  const handleInviteExpired = useCallback((inviteId: string) => {
+    setIncomingInvite((cur) => (cur?.inviteId === inviteId ? null : cur));
+  }, []);
+
   const me = game?.players.find((p) => p.id === myPlayerId);
 
   const notifyToast = playerNotify ? (
@@ -223,6 +343,14 @@ function App() {
       onRetry={retryConnect}
       variant="player"
     >
+      <RoomInviteToast
+        invite={!game || game.phase === "ROOM_WAITING" ? incomingInvite : null}
+        tagImages={tagImages}
+        acceptBusy={inviteAcceptBusy}
+        onAccept={handleAcceptInvite}
+        onDecline={handleDeclineInvite}
+        onExpired={handleInviteExpired}
+      />
       <ConfirmDialog
         open={!!systemNotice}
         title={systemNotice?.title ?? ""}

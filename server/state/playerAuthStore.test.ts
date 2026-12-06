@@ -10,6 +10,7 @@ import {
   listPlayerAccountsForAdmin,
   loginPlayerAccount,
   registerPlayerAccount,
+  setAccountOnlineDiscoverable,
   updatePlayerNickname,
   verifyPlayerToken,
 } from "./playerAuthStore.js";
@@ -102,5 +103,34 @@ describe("playerAuthStore", () => {
       nickname: "AI_Bot",
     });
     assert.equal(res.ok, false);
+  });
+
+  it("defaults onlineDiscoverable to false and persists changes across reload", () => {
+    const filePath = tempStorePath();
+    initPlayerAuthPersistence(filePath);
+
+    const reg = registerPlayerAccount({
+      username: "Carol_99",
+      password: "password123",
+      nickname: "小卡",
+    });
+    assert.equal(reg.ok, true);
+    if (!reg.ok) return;
+    assert.equal(reg.account.onlineDiscoverable, false);
+
+    const bad = setAccountOnlineDiscoverable(reg.account.id, "yes");
+    assert.equal(bad.ok, false);
+
+    const on = setAccountOnlineDiscoverable(reg.account.id, true);
+    assert.equal(on.ok, true);
+    if (on.ok) assert.equal(on.account.onlineDiscoverable, true);
+
+    initPlayerAuthPersistence(filePath);
+    const reloaded = verifyPlayerToken(reg.token);
+    assert.equal(reloaded?.onlineDiscoverable, true);
+
+    const off = setAccountOnlineDiscoverable(reg.account.id, false);
+    assert.equal(off.ok, true);
+    if (off.ok) assert.equal(off.account.onlineDiscoverable, false);
   });
 });

@@ -1,10 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import { uiRem } from "../../utils/typography";
-import type { AiChatStatusEntry } from "../../types";
+import type { AiChatStatusEntry, EquippedTagView } from "../../types";
 import type { ChatMessage, ChatThread } from "./types";
 import { formatBubbleText, messageStatusMeta } from "./chatMessageUtils";
 import type { ComposerDraft } from "./chatComposerDraft";
 import { QuickComposer } from "./QuickComposer";
+import { PlayerTagBadge, toBadgeVisualInput } from "../PlayerTagBadge";
 
 const IncomingRespondActions: React.FC<{
   txId: string;
@@ -38,6 +39,9 @@ export type ChatPanelProps = {
   onComposerBlur: (peerId: string) => void;
   onComposerImeChange?: (active: boolean) => void;
   aiChatStatuses?: Record<string, AiChatStatusEntry>;
+  peerEquippedTag?: EquippedTagView | null;
+  tagImages?: Record<string, number>;
+  onInspectTag?: (tag: EquippedTagView, ownerName: string) => void;
   readOnly?: boolean;
 };
 
@@ -58,6 +62,9 @@ export const ChatPanel = memo<ChatPanelProps>(function ChatPanel({
   onComposerBlur,
   onComposerImeChange,
   aiChatStatuses,
+  peerEquippedTag,
+  tagImages,
+  onInspectTag,
   readOnly = false,
 }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -93,8 +100,16 @@ export const ChatPanel = memo<ChatPanelProps>(function ChatPanel({
   return (
     <div className="player-chat-panel">
       <div className="player-chat-panel-header">
-        <div className="player-chat-panel-title">
+        <div className="player-chat-panel-title" style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap", minWidth: 0 }}>
           <span className="player-chat-panel-name">{thread.playerName}</span>
+          {peerEquippedTag && (
+            <PlayerTagBadge
+              tag={toBadgeVisualInput(peerEquippedTag)}
+              tagImages={tagImages}
+              size="xs"
+              onClick={onInspectTag ? () => onInspectTag(peerEquippedTag, thread.playerName) : undefined}
+            />
+          )}
         </div>
         <button type="button" className="player-chat-icon-btn" onClick={onCollapse} aria-label="收起">
           ─

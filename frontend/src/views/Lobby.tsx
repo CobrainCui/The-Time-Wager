@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { socket } from "../socket";
 import {
   clearGameSession,
@@ -13,6 +13,11 @@ import { PlayerAuthModal } from "../components/PlayerAuthModal";
 import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
+import {
+  OnlinePlayersPanel,
+  saveGuestOnlineVisible,
+} from "../components/OnlinePlayersPanel";
+import { fetchFeedback, type FeedbackSummary } from "../api/feedback";
 import { TAG_CATALOG } from "../config/tagCatalog";
 import {
   clearPlayerAuthToken,
@@ -125,6 +130,10 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const [exhibitionTab, setExhibitionTab] = useState<ExhibitionTab>("exhibition");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusPayload | null>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [feedbackSummary, setFeedbackSummary] = useState<FeedbackSummary | null>(null);
+  const [busyInviteTarget, setBusyInviteTarget] = useState<string | null>(null);
+  const pendingInviteTargetRef = useRef<string | null>(null);
+  const nicknameInputRef = useRef<HTMLInputElement>(null);
   const { toast, showToast, clearToast } = useInlineToast(3800);
 
   const navigateTo = useCallback((nextView: LobbyView, replace = false) => {
@@ -171,6 +180,15 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
       })
       .catch(() => {
         /* ignore transient fetch failure on lobby mount */
+      });
+    fetchFeedback({ limit: 1 })
+      .then((page) => {
+        if (!cancelled && page.count > 0) {
+          setFeedbackSummary({ count: page.count, average: page.average });
+        }
+      })
+      .catch(() => {
+        /* ignore transient feedback fetch failure */
       });
     return () => {
       cancelled = true;
@@ -219,14 +237,29 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   }, [view]);
 
   useEffect(() => {
-    const clearBusy = () => setBusy(null);
-    const onError = (msg: string) => setError(String(msg || "加入失败，请重试"));
-    socket.on("playerJoined", clearBusy);
+    const clearBusy = () => {
+      setBusy(null);
+      setBusyInviteTarget(null);
+    };
+    const onJoined = () => {
+      const target = pendingInviteTargetRef.current;
+      pendingInviteTargetRef.current = null;
+      setBusy(null);
+      setBusyInviteTarget(null);
+      if (target) {
+        socket.emit("sendRoomInvite", { targetPresenceId: target });
+      }
+    };
+    const onError = (msg: string) => {
+      pendingInviteTargetRef.current = null;
+      setError(String(msg || "加入失败，请重试"));
+    };
+    socket.on("playerJoined", onJoined);
     socket.on("deviceClaimPending", clearBusy);
     socket.on("error", clearBusy);
     socket.on("error", onError);
     return () => {
-      socket.off("playerJoined", clearBusy);
+      socket.off("playerJoined", onJoined);
       socket.off("deviceClaimPending", clearBusy);
       socket.off("error", clearBusy);
       socket.off("error", onError);
@@ -259,6 +292,8 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   /** 主操作：向服务端要一个未占用的房号，然后直接进房 */
   const startNewGame = () => {
     if (!cleanName) {
+      pendingInviteTargetRef.current = null;
+      setBusyInviteTarget(null);
       setError("先填一个昵称，其他玩家会用它称呼你");
       return;
     }
@@ -267,7 +302,9 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     const onCode = (payload: { roomId?: string }) => {
       socket.off("roomCode", onCode);
       if (!payload?.roomId) {
+        pendingInviteTargetRef.current = null;
         setBusy(null);
+        setBusyInviteTarget(null);
         setError("创建房间失败，请重试");
         return;
       }
@@ -278,8 +315,27 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     socket.emit("requestRoomCode");
     window.setTimeout(() => {
       socket.off("roomCode", onCode);
-      setBusy((b) => (b === "create" ? null : b));
+      setBusy((b) => {
+        if (b === "create") {
+          pendingInviteTargetRef.current = null;
+          setBusyInviteTarget(null);
+          return null;
+        }
+        return b;
+      });
     }, 6000);
+  };
+
+  const handleInviteFromLobby = (targetPresenceId: string) => {
+    if (!cleanName) {
+      setError("先填个昵称再邀请");
+      nicknameInputRef.current?.focus();
+      return;
+    }
+    if (busy !== null) return;
+    pendingInviteTargetRef.current = targetPresenceId;
+    setBusyInviteTarget(targetPresenceId);
+    startNewGame();
   };
 
   const joinExisting = () => {
@@ -327,7 +383,9 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const confirmQuickLogout = () => {
     setLogoutConfirmOpen(false);
     clearPlayerAuthToken();
+    saveGuestOnlineVisible(false);
     setAccount(null);
+    socket.emit("presenceSync", { guestName: name.trim(), guestVisible: false });
     showToast("已退出登录，当前为游客模式", "info");
   };
 
@@ -403,7 +461,14 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
             setAccount(acc);
             setName((prev) => (prev.trim() ? prev : acc.nickname));
           }}
-          onLoggedOut={() => setAccount(null)}
+          onLoggedOut={() => {
+            saveGuestOnlineVisible(false);
+            setAccount(null);
+            socket.emit("presenceSync", {
+              guestName: name.trim(),
+              guestVisible: false,
+            });
+          }}
           onRequestLogin={(tab = "login", notice) => openLoginModal(tab, notice ?? null)}
           onBackHome={() => navigateTo("home")}
           onGoPlay={() => navigateTo("play")}
@@ -427,7 +492,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
             </div>
           </header>
 
-          <main className="playhall-single-main">
+          <main className="playhall-two-col">
             <section className={`playhall-unified-card${invitedRoom ? " is-invited" : ""}`}>
               {canShowResume && stored && (
                 <div className="playhall-resume-inline">
@@ -472,6 +537,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
                   )}
                 </div>
                 <input
+                  ref={nicknameInputRef}
                   id="playhall-nickname"
                   className="input playhall-unified-input"
                   value={name}
@@ -535,6 +601,22 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
                   {error}
                 </p>
               )}
+            </section>
+
+            <section className="playhall-online-card" aria-label="在线玩家">
+              <OnlinePlayersPanel
+                account={account}
+                guestName={name}
+                tagImages={tagImages}
+                mode="lobby"
+                onAccountUpdated={(acc) => setAccount(acc)}
+                onRequireGuestName={(msg) => {
+                  setError(msg);
+                  nicknameInputRef.current?.focus();
+                }}
+                onInviteFromLobby={handleInviteFromLobby}
+                busyInviteTarget={busyInviteTarget}
+              />
             </section>
           </main>
         </div>
@@ -618,6 +700,13 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
               >
                 <span className="lobby-quad-icon" aria-hidden>💬</span>
                 <span className="lobby-quad-label">玩家评价</span>
+                {feedbackSummary && feedbackSummary.count > 0 && (
+                  <span className="lobby-quad-badge">
+                    {feedbackSummary.count >= 3
+                      ? `★ ${feedbackSummary.average.toFixed(1)}`
+                      : `${feedbackSummary.count} 条`}
+                  </span>
+                )}
               </button>
             </div>
 
@@ -646,6 +735,9 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
         onAuthenticated={(acc, mode) => {
           setAccount(acc);
           setName(acc.nickname);
+          socket.emit("presenceSync", {
+            playerAuthToken: getPlayerAuthToken() ?? undefined,
+          });
           showToast(
             mode === "register"
               ? `🎉 注册成功！欢迎你，${acc.nickname}`
@@ -654,7 +746,12 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
           );
         }}
         onLoggedOut={() => {
+          saveGuestOnlineVisible(false);
           setAccount(null);
+          socket.emit("presenceSync", {
+            guestName: name.trim(),
+            guestVisible: false,
+          });
         }}
       />
       <ConfirmDialog

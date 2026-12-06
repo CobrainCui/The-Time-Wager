@@ -2,7 +2,14 @@ import React, { useEffect, useState } from "react";
 import { GameState, Player } from "../types";
 import { aiDifficultyLabel, isAiPlayer } from "../utils/isAiPlayer";
 import { socket } from "../socket";
-import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
+import {
+  PlayerTagBadge,
+  TagDetailModal,
+  toBadgeVisualInput,
+  type TagDetailSelection,
+} from "../components/PlayerTagBadge";
+import { OnlinePlayersPanel } from "../components/OnlinePlayersPanel";
+import { fetchCurrentPlayer, type PlayerAccount } from "../api/playerAuth";
 
 interface Props {
   game: GameState;
@@ -48,6 +55,24 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [account, setAccount] = useState<PlayerAccount | null>(null);
+
+  useEffect(() => {
+    if (embed) return;
+    let cancelled = false;
+    fetchCurrentPlayer()
+      .then((acc) => {
+        if (!cancelled && acc) setAccount(acc);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [embed]);
 
   const humans = game.players.filter((p) => !isAiPlayer(p));
   const aiPlayers = game.players.filter((p) => isAiPlayer(p));
@@ -127,15 +152,26 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
         <header className="waiting-head">
           <div>
             <div className="waiting-kicker">房间号（所有人可见，可发给朋友加入）</div>
-            <button
-              type="button"
-              className="waiting-code"
-              onClick={() => void handleCopyInvite()}
-              title="点击复制房间号与邀请链接"
-            >
-              {game.roomId}
-              <span>{copiedInvite ? "✔ 已复制邀请" : "📋 复制邀请"}</span>
-            </button>
+            <div className="waiting-code-row">
+              <button
+                type="button"
+                className="waiting-code"
+                onClick={() => void handleCopyInvite()}
+                title="点击复制房间号与邀请链接"
+              >
+                {game.roomId}
+                <span>{copiedInvite ? "✔ 已复制邀请" : "📋 复制邀请"}</span>
+              </button>
+              {!embed && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm waiting-online-invite-btn"
+                  onClick={() => setInviteModalOpen(true)}
+                >
+                  👥 邀请在线
+                </button>
+              )}
+            </div>
           </div>
           <div className="waiting-mode">
             {game.autoHostEnabled ? "系统主持 · 手动开局" : "等待主持人"}
@@ -189,6 +225,13 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                         tag={toBadgeVisualInput(player.equippedTag)}
                         tagImages={tagImages}
                         size="xs"
+                        onClick={() =>
+                          setSelectedTag({
+                            id: player.equippedTag!.id,
+                            ownerName: player.name,
+                            tier: player.equippedTag!.tier,
+                          })
+                        }
                         title={`${player.name} 的招牌称号：${player.equippedTag.displayName}`}
                       />
                     )}
@@ -330,6 +373,46 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
           )}
         </div>
       </div>
+
+      <TagDetailModal
+        selection={selectedTag}
+        tagImages={tagImages}
+        variant="brief"
+        onClose={() => setSelectedTag(null)}
+      />
+
+      {inviteModalOpen && !embed && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="邀请在线玩家"
+          onClick={() => setInviteModalOpen(false)}
+        >
+          <div
+            className="modal-box waiting-invite-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => setInviteModalOpen(false)}
+              aria-label="关闭"
+              style={{ position: "absolute", top: "0.9rem", right: "0.9rem" }}
+            >
+              ✕
+            </button>
+            <OnlinePlayersPanel
+              account={account}
+              guestName={me.name}
+              tagImages={tagImages}
+              currentRoomId={game.roomId}
+              mode="waiting"
+              onAccountUpdated={(acc) => setAccount(acc)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

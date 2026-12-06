@@ -161,6 +161,7 @@ export const PlayerTagBadge: React.FC<PlayerTagBadgeProps> = ({
 export interface TagDetailSelection {
   id: string;
   ownerName?: string;
+  tier?: 1 | 2 | 3;
   awarded?: AwardedPlayerTag;
   accountCount?: number;
 }
@@ -168,6 +169,7 @@ export interface TagDetailSelection {
 interface TagDetailModalProps {
   selection: TagDetailSelection | null;
   tagImages?: Record<string, number>;
+  variant?: "full" | "brief";
   isEquipped?: boolean;
   equipBusy?: boolean;
   onToggleEquip?: (tagId: string) => void;
@@ -177,6 +179,7 @@ interface TagDetailModalProps {
 export const TagDetailModal: React.FC<TagDetailModalProps> = ({
   selection,
   tagImages,
+  variant = "full",
   isEquipped = false,
   equipBusy = false,
   onToggleEquip,
@@ -206,14 +209,17 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
   const count = selection.accountCount ?? 0;
   const tier: 1 | 2 | 3 = selection.awarded
     ? selection.awarded.tier
-    : def.category === "fun" && count > 0
-      ? computeFunTagTier(count)
-      : 1;
+    : selection.tier
+      ? selection.tier
+      : def.category === "fun" && count > 0
+        ? computeFunTagTier(count)
+        : 1;
   const displayName = selection.awarded
     ? selection.awarded.displayName
     : resolveTagDisplayName(def, tier);
   const nextThreshold = def.category === "fun" ? nextTierThreshold(count) : null;
-  const unlocked = Boolean(selection.awarded) || count > 0;
+  const isBrief = variant === "brief";
+  const unlocked = isBrief || Boolean(selection.awarded) || count > 0;
 
   return (
     <div
@@ -227,7 +233,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
       <div
         className="modal-box player-auth-modal"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: "460px" }}
+        style={{ maxWidth: isBrief ? "360px" : "460px" }}
       >
         <div className="player-auth-head">
           <div className="player-auth-title-row">
@@ -242,7 +248,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
                 fontWeight: 700,
               }}
             >
-              {def.category === "serious" ? "认真策略称号" : "娱乐整活称号"}
+              {def.category === "serious" ? "策略称号" : "整活称号"}
             </span>
             {selection.ownerName && (
               <span style={{ fontSize: "0.86rem", color: "var(--color-text-secondary)" }}>
@@ -264,12 +270,12 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: "1rem",
-            padding: "0.95rem 1rem",
+            gap: isBrief ? "0.8rem" : "1rem",
+            padding: isBrief ? "0.75rem 0.85rem" : "0.95rem 1rem",
             borderRadius: def.category === "serious" ? "0.65rem" : "1.1rem",
             background: `linear-gradient(135deg, ${def.color}22, rgba(15, 23, 42, 0.72))`,
             border: `1px solid ${def.color}55`,
-            marginBottom: "0.9rem",
+            marginBottom: "0.85rem",
           }}
         >
           <TagIconArtwork
@@ -281,12 +287,12 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
               icon: def.icon,
             }}
             tagImages={tagImages}
-            boxSize={88}
+            boxSize={isBrief ? 58 : 88}
             locked={!unlocked}
           />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-              <strong style={{ fontSize: "1.15rem", color: "#fff" }}>{displayName}</strong>
+              <strong style={{ fontSize: isBrief ? "1.05rem" : "1.15rem", color: "#fff" }}>{displayName}</strong>
               {def.category === "fun" && unlocked && (
                 <span
                   style={{
@@ -301,7 +307,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
                   {tierLabel(tier)}
                 </span>
               )}
-              {selection.awarded?.upgraded && (
+              {!isBrief && selection.awarded?.upgraded && (
                 <span
                   style={{
                     fontSize: "0.72rem",
@@ -316,7 +322,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
                 </span>
               )}
             </div>
-            {selection.accountCount !== undefined && (
+            {!isBrief && selection.accountCount !== undefined && (
               <div style={{ fontSize: "0.78rem", color: "var(--color-text-secondary)", marginTop: "0.3rem" }}>
                 {count > 0 ? `累计获得 ${count} 次` : "尚未解锁"}
                 {def.category === "fun" && count > 0 && nextThreshold && (
@@ -327,10 +333,10 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
           </div>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "0.7rem", fontSize: "0.86rem" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem", fontSize: "0.86rem" }}>
           <div
             style={{
-              padding: "0.72rem 0.85rem",
+              padding: "0.7rem 0.82rem",
               borderRadius: "0.6rem",
               background: "rgba(255, 255, 255, 0.04)",
               border: "1px solid rgba(255, 255, 255, 0.08)",
@@ -341,7 +347,7 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
             {selection.awarded?.blurb ?? def.blurb}
           </div>
 
-          {selection.awarded?.evidence && (
+          {!isBrief && selection.awarded?.evidence && (
             <div
               style={{
                 padding: "0.65rem 0.85rem",
@@ -358,27 +364,29 @@ export const TagDetailModal: React.FC<TagDetailModalProps> = ({
             </div>
           )}
 
-          <div style={{ fontSize: "0.86rem", color: "var(--color-text-secondary)", lineHeight: 1.55 }}>
-            <strong>达成条件：</strong>
+          <div style={{ fontSize: "0.82rem", color: "var(--color-text-secondary)", lineHeight: 1.5 }}>
+            <strong>获得条件：</strong>
             {def.conditionSummary}
           </div>
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.55rem", marginTop: "1.1rem" }}>
-          {onToggleEquip && count > 0 && (
-            <button
-              type="button"
-              className={`btn btn-sm ${isEquipped ? "btn-secondary" : "btn-primary"}`}
-              disabled={equipBusy}
-              onClick={() => onToggleEquip(def.id)}
-            >
-              {equipBusy ? "保存中…" : isEquipped ? "卸下招牌佩戴" : "设为招牌佩戴"}
+        {!isBrief && (
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.55rem", marginTop: "1.1rem" }}>
+            {onToggleEquip && count > 0 && (
+              <button
+                type="button"
+                className={`btn btn-sm ${isEquipped ? "btn-secondary" : "btn-primary"}`}
+                disabled={equipBusy}
+                onClick={() => onToggleEquip(def.id)}
+              >
+                {equipBusy ? "保存中…" : isEquipped ? "卸下招牌" : "设为招牌"}
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
+              关闭
             </button>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
-            关闭
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

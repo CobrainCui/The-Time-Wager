@@ -11,12 +11,14 @@ interface Props {
   entries: CommunityLeaderboardEntry[];
   highlightName?: string;
   emptyMessage?: string;
+  embedded?: boolean;
 }
 
 export const CommunityLeaderboard: React.FC<Props> = ({
   entries,
   highlightName,
   emptyMessage,
+  embedded = false,
 }) => {
   if (entries.length === 0) {
     if (!emptyMessage) return null;
@@ -36,27 +38,31 @@ export const CommunityLeaderboard: React.FC<Props> = ({
 
   return (
     <div
-      style={{
-        background: "var(--color-bg-card)",
-        border: "1px solid rgba(168,85,247,0.25)",
-        borderRadius: "1.25rem",
-        overflow: "hidden",
-        marginTop: highlightName === undefined ? "2rem" : undefined,
-        marginBottom: "2rem",
-      }}
+      style={
+        embedded
+          ? { overflow: "hidden" }
+          : {
+              background: "var(--color-bg-card)",
+              border: "1px solid rgba(168,85,247,0.25)",
+              borderRadius: "1.25rem",
+              overflow: "hidden",
+              marginTop: highlightName === undefined ? "2rem" : undefined,
+              marginBottom: "2rem",
+            }
+      }
       aria-label="跨房间社区总财富排行榜"
     >
       <div
         style={{
-          padding: "1rem 1.5rem",
+          padding: embedded ? "0.25rem 0.25rem 0.75rem" : "1rem 1.5rem",
           borderBottom: "1px solid rgba(168,85,247,0.15)",
         }}
       >
         <h3 style={{ fontWeight: 700, color: "#c084fc", fontSize: uiRem(1), margin: 0 }}>
-          🌍 社区排行榜
+          🌍 全服社区榜
         </h3>
-        <p style={{ margin: "0.35rem 0 0", fontSize: uiRem(0.72), color: "var(--color-text-muted)" }}>
-          各社区所有玩家总财富之和（含 AI · 全服 Top 10）
+        <p style={{ margin: "0.3rem 0 0", fontSize: uiRem(0.74), color: "var(--color-text-muted)" }}>
+          全服 Top 10（含 AI）
         </p>
       </div>
       <ol style={{ listStyle: "none", margin: 0, padding: "0.75rem 1rem" }}>

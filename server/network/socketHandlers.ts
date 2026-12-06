@@ -159,6 +159,7 @@ import {
 } from "../state/sessionTelemetry.js";
 import { stopActiveLabRun } from "../lab/labRunner.js";
 import { buildEquippedTagView, verifyPlayerToken } from "../state/playerAuthStore.js";
+import { onlinePresence } from "../state/onlinePresence.js";
 
 function presencePayload(game: GameState, action: string, playerId: string) {
   return {
@@ -178,6 +179,67 @@ function buildAdminRoomList() {
       playerCount: rooms[rid].players.length,
       phase: rooms[rid].phase,
     }));
+}
+
+/** 向已订阅在线列表的非管理端玩家推送实时花名册 */
+export function broadcastOnlinePlayers(io: Server): void {
+  for (const socketId of onlinePresence.getSubscribedSocketIds()) {
+    const targetSocket = io.sockets.sockets.get(socketId);
+    if (!targetSocket || targetSocket.data.isSuperAdmin) continue;
+    const snap = onlinePresence.getSnapshotForSocket(socketId, rooms);
+    targetSocket.emit("onlinePlayersUpdate", {
+      players: snap.players,
+      selfVisible: snap.selfVisible,
+    });
+  }
+}
+
+function emitOnlinePlayersToSocket(socket: Socket): void {
+  if (socket.data.isSuperAdmin) return;
+  const snap = onlinePresence.getSnapshotForSocket(socket.id, rooms);
+  socket.emit("onlinePlayersUpdate", {
+    players: snap.players,
+    selfVisible: snap.selfVisible,
+  });
+}
+
+function performLeaveGame(io: Server, socket: Socket): void {
+  const roomId = getRoomId(socket);
+  if (!roomId || !rooms[roomId]) {
+    leaveAllGameRooms(socket);
+    return;
+  }
+  const game = rooms[roomId];
+  const player = game.players.find((p) => p.socketId === socket.id);
+  if (player) {
+    if (game.phase === "ROOM_WAITING") {
+      // 等待房里主动退出 = 直接释放座位，避免留下白拿 100 财富的幽灵座位
+      const idx = game.players.findIndex((p) => p.id === player.id);
+      if (idx >= 0) game.players.splice(idx, 1);
+      game.readyPlayers.delete(player.id);
+      ensureRoomOwner(game);
+    } else {
+      player.connected = false;
+      player.ready = false;
+      player.socketId = undefined;
+      player.reconnectToken = undefined;
+      game.readyPlayers.delete(player.id);
+    }
+    syncEnergyAfterRosterChange(game);
+    appendSessionEvent(
+      game,
+      "presence",
+      presencePayload(game, "leave", player.id),
+      player.id
+    );
+    syncChatGroupsOnRosterChange(game);
+    // 最后一名未准备玩家退出后，阶段可能已经可以推进
+    tryAdvancePhase(game);
+  }
+  leaveAllGameRooms(socket);
+  armAutoHostStart(game);
+  broadcastUpdate(io, game);
+  broadcastRoomList(io);
 }
 
 /** 向所有已登录管理员广播房间列表；若传入 socket 则同时给该连接发一份 */
@@ -672,6 +734,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     armAutoHostStart(game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
+    broadcastOnlinePlayers(io);
     if (autoResumed && AI_BOT_ENABLED) {
       void handleAIPhase(game, io);
     }
@@ -720,42 +783,8 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   });
 
   socket.on("leaveGame", () => {
-    const roomId = getRoomId(socket);
-    if (!roomId || !rooms[roomId]) {
-      leaveAllGameRooms(socket);
-      return;
-    }
-    const game = rooms[roomId];
-    const player = game.players.find((p) => p.socketId === socket.id);
-    if (player) {
-      if (game.phase === "ROOM_WAITING") {
-        // 等待房里主动退出 = 直接释放座位，避免留下白拿 100 财富的幽灵座位
-        const idx = game.players.findIndex((p) => p.id === player.id);
-        if (idx >= 0) game.players.splice(idx, 1);
-        game.readyPlayers.delete(player.id);
-        ensureRoomOwner(game);
-      } else {
-        player.connected = false;
-        player.ready = false;
-        player.socketId = undefined;
-        player.reconnectToken = undefined;
-        game.readyPlayers.delete(player.id);
-      }
-      syncEnergyAfterRosterChange(game);
-      appendSessionEvent(
-        game,
-        "presence",
-        presencePayload(game, "leave", player.id),
-        player.id
-      );
-      syncChatGroupsOnRosterChange(game);
-      // 最后一名未准备玩家退出后，阶段可能已经可以推进
-      tryAdvancePhase(game);
-    }
-    leaveAllGameRooms(socket);
-    armAutoHostStart(game);
-    broadcastUpdate(io, game);
-    broadcastRoomList(io);
+    performLeaveGame(io, socket);
+    broadcastOnlinePlayers(io);
   });
 
   /** 暂存对局并返回首页：保留 reconnectToken 以便下次点「继续上次对局」无缝重连 */
@@ -764,6 +793,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!roomId || !rooms[roomId]) {
       leaveAllGameRooms(socket);
       socket.emit("suspendedToLobby");
+      broadcastOnlinePlayers(io);
       return;
     }
     const game = rooms[roomId];
@@ -791,7 +821,142 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     socket.emit("suspendedToLobby");
     broadcastUpdate(io, game);
     broadcastRoomList(io);
+    broadcastOnlinePlayers(io);
   });
+
+  /** 同步在线约局可见性与身份（默认关闭，登录持久化、游客本会话生效） */
+  socket.on(
+    "presenceSync",
+    ({
+      playerAuthToken,
+      guestName,
+      guestVisible,
+      subscribe,
+    }: {
+      playerAuthToken?: string;
+      guestName?: unknown;
+      guestVisible?: unknown;
+      subscribe?: boolean;
+    } = {}) => {
+      if (socket.data.isSuperAdmin) return;
+      if (!allow(`presence:${socket.id}`, 40, 60_000)) return;
+      const verified = verifyPlayerToken(playerAuthToken);
+      const res = onlinePresence.syncConnection({
+        socketId: socket.id,
+        accountId: verified?.id,
+        guestName,
+        guestVisible,
+        subscribe,
+      });
+      if (!res.ok) {
+        socket.emit("presenceError", { message: res.message || "无法开启在线可见" });
+        emitOnlinePlayersToSocket(socket);
+        return;
+      }
+      emitOnlinePlayersToSocket(socket);
+      if (res.changed) {
+        broadcastOnlinePlayers(io);
+      }
+    }
+  );
+
+  /** 拉取当前在线可见玩家列表并订阅后续变化 */
+  socket.on("requestOnlinePlayers", () => {
+    if (socket.data.isSuperAdmin) return;
+    if (!allow(`presence-list:${socket.id}`, 30, 60_000)) return;
+    onlinePresence.setSubscribed(socket.id, true);
+    emitOnlinePlayersToSocket(socket);
+  });
+
+  /** 向大厅空闲或等待开局中的玩家发送房间邀请 */
+  socket.on(
+    "sendRoomInvite",
+    ({ targetPresenceId }: { targetPresenceId?: string } = {}) => {
+      if (rejectStaleClient(socket)) return;
+      if (!allow(`invite:${socket.id}`, 12, 60_000)) {
+        socket.emit("roomInviteError", { message: "发送邀请太频繁了，稍后再试" });
+        return;
+      }
+      const cleanTarget = typeof targetPresenceId === "string" ? targetPresenceId.trim() : "";
+      if (!cleanTarget) {
+        socket.emit("roomInviteError", { message: "未指定邀请对象" });
+        return;
+      }
+      const res = onlinePresence.createRoomInvite({
+        fromSocketId: socket.id,
+        fromRoomId: getRoomId(socket),
+        targetPresenceId: cleanTarget,
+        rooms,
+      });
+      if (!res.ok) {
+        socket.emit("roomInviteError", {
+          message: res.message,
+          targetPresenceId: cleanTarget,
+        });
+        return;
+      }
+      const payload = {
+        inviteId: res.invite.inviteId,
+        roomId: res.invite.roomId,
+        fromName: res.invite.fromName,
+        fromIsGuest: res.invite.fromIsGuest,
+        fromEquippedTag: res.invite.fromEquippedTag,
+        expiresAt: res.invite.expiresAt,
+      };
+      for (const targetSid of res.targetSocketIds) {
+        const targetSocket = io.sockets.sockets.get(targetSid);
+        if (targetSocket && !targetSocket.data.isSuperAdmin) {
+          targetSocket.emit("roomInviteReceived", payload);
+        }
+      }
+      socket.emit("roomInviteSent", {
+        targetPresenceId: cleanTarget,
+        cooldownUntil: res.cooldownUntil,
+      });
+    }
+  );
+
+  /** 响应收到的房间邀请（接受或婉拒） */
+  socket.on(
+    "respondRoomInvite",
+    ({ inviteId, accept }: { inviteId?: string; accept?: boolean } = {}) => {
+      if (rejectStaleClient(socket)) return;
+      const cleanId = typeof inviteId === "string" ? inviteId.trim() : "";
+      if (!cleanId) return;
+      const res = onlinePresence.resolveRoomInvite({
+        inviteId: cleanId,
+        responderSocketId: socket.id,
+        accept: Boolean(accept),
+        rooms,
+      });
+      if (!res.ok) {
+        socket.emit("roomInviteError", { message: res.message });
+        return;
+      }
+      if (!res.accepted) {
+        const inviterSocket = io.sockets.sockets.get(res.invite.fromSocketId);
+        if (inviterSocket) {
+          inviterSocket.emit("playerNotify", {
+            type: "invite",
+            message: `${res.responderName} 暂不方便加入`,
+          });
+        }
+        return;
+      }
+      // 若受邀者正在另一个等待房等开局，先退出旧等待房
+      const currentRoomId = getRoomId(socket);
+      if (currentRoomId && currentRoomId !== res.invite.roomId && rooms[currentRoomId]) {
+        const currentGame = rooms[currentRoomId];
+        if (currentGame.phase !== "ROOM_WAITING") {
+          socket.emit("roomInviteError", { message: "你当前正在对局中，无法切换房间" });
+          return;
+        }
+        performLeaveGame(io, socket);
+        broadcastOnlinePlayers(io);
+      }
+      socket.emit("roomInviteAccepted", { roomId: res.invite.roomId });
+    }
+  );
 
   /** 玩家主动暂停对局（单人或房主；房主掉线时在场真人也可操作） */
   socket.on("playerPauseGame", () => {
@@ -971,6 +1136,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const result = startGameNow(io, game, "player");
     if (!result.ok) socket.emit("error", result.message);
     broadcastRoomList(io);
+    broadcastOnlinePlayers(io);
   });
 
   /** 终局后再开一局：房主把房间重置回等待房，其他人自动跟随 */
@@ -997,6 +1163,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     armAutoHostStart(game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
+    broadcastOnlinePlayers(io);
   });
 
   /**
@@ -3237,6 +3404,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   });
 
   socket.on("disconnect", () => {
+    const presenceRemoved = onlinePresence.removeSocket(socket.id);
     for (const game of Object.values(rooms)) {
       if (removeDeviceClaimBySocket(game, socket.id)) {
         delete socket.data.pendingDeviceClaim;
@@ -3259,11 +3427,14 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         tryAdvancePhase(game);
         broadcastUpdate(io, game);
       }
+      broadcastOnlinePlayers(io);
       return;
     }
+    let touchedRoom = false;
     for (const game of Object.values(rooms)) {
       const player = game.players.find((p) => p.socketId === socket.id);
       if (player) {
+        touchedRoom = true;
         player.connected = false;
         syncEnergyAfterRosterChange(game);
         appendSessionEvent(
@@ -3275,6 +3446,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         tryAdvancePhase(game);
         broadcastUpdate(io, game);
       }
+    }
+    if (presenceRemoved.changed || touchedRoom) {
+      broadcastOnlinePlayers(io);
     }
   });
 }

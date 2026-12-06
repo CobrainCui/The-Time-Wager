@@ -48,7 +48,7 @@ if (!fs.existsSync(entryPath)) {
 }
 const entry = fs.readFileSync(entryPath, "utf8");
 const coffeeOk =
-  /(?:^|[,;{])\s*(?:const\s+)?[A-Za-z_$][\w$]*=17,[A-Za-z_$][\w$]*=1\b/.test(entry) ||
+  /(?:^|[,;{}])\s*(?:const\s+)?[A-Za-z_$][\w$]*=17,[A-Za-z_$][\w$]*=1\b/.test(entry) ||
   entry.includes("K=17,Q=1") ||
   entry.includes("const K=17") ||
   entry.includes("K=17,X=1") ||

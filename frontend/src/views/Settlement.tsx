@@ -1,7 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { uiRem } from "../utils/typography";
 import { ActiveProject, GameState, Player, SettlementProjectResult, GainBreakdown } from "../types";
 import { socket } from "../socket";
+import {
+  PlayerTagBadge,
+  TagDetailModal,
+  toBadgeVisualInput,
+  type TagDetailSelection,
+} from "../components/PlayerTagBadge";
 import {
   longSettlementStatusLabel,
   shortExactSettlementStatusLabel,
@@ -20,6 +26,7 @@ import {
 interface Props {
   game: GameState;
   me: Player;
+  tagImages?: Record<string, number>;
   /** 主持嵌入观战：底栏 clearance 不写 document */
   embed?: boolean;
 }
@@ -289,7 +296,8 @@ const GlobalCard: React.FC<{
   );
 };
 
-export const Settlement: React.FC<Props> = ({ game, me, embed = false }) => {
+export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = false }) => {
+  const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
   const snapshot = game.lastSettlement;
   const nameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -741,9 +749,44 @@ export const Settlement: React.FC<Props> = ({ game, me, embed = false }) => {
                       >
                         {idx + 1}
                       </span>
-                      <span style={{ flex: 1, fontWeight: isMe ? 700 : 400, color: isMe ? "#fbbf24" : "var(--color-text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: uiRem(0.9) }}>
-                        {p.name}
-                      </span>
+                      <div
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.35rem",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontWeight: isMe ? 700 : 400,
+                            color: isMe ? "#fbbf24" : "var(--color-text-secondary)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            fontSize: uiRem(0.9),
+                            maxWidth: "100%",
+                          }}
+                        >
+                          {p.name}
+                        </span>
+                        {p.equippedTag && (
+                          <PlayerTagBadge
+                            tag={toBadgeVisualInput(p.equippedTag)}
+                            tagImages={tagImages}
+                            size="xs"
+                            onClick={() =>
+                              setSelectedTag({
+                                id: p.equippedTag!.id,
+                                ownerName: p.name,
+                                tier: p.equippedTag!.tier,
+                              })
+                            }
+                          />
+                        )}
+                      </div>
                       <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, color: isMe ? "#fbbf24" : "var(--color-text-secondary)", fontSize: uiRem(0.95) }}>
                         {embed || isMe ? p.wealth : "???"}
                       </span>
@@ -793,6 +836,12 @@ export const Settlement: React.FC<Props> = ({ game, me, embed = false }) => {
         </div>
       </div>
       )}
+      <TagDetailModal
+        selection={selectedTag}
+        tagImages={tagImages}
+        variant="brief"
+        onClose={() => setSelectedTag(null)}
+      />
     </div>
   );
 };

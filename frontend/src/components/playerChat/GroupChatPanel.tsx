@@ -1,8 +1,9 @@
 import React, { memo, useEffect, useRef, useState } from "react";
-import type { AiChatStatusEntry } from "../../types";
+import type { AiChatStatusEntry, EquippedTagView } from "../../types";
 import type { ChatMessage, ChatThread } from "./types";
 import { GroupTextComposer } from "./GroupTextComposer";
 import type { ComposerDraft } from "./chatComposerDraft";
+import { PlayerTagBadge, toBadgeVisualInput } from "../PlayerTagBadge";
 
 export type GroupMemberView = {
   id: string;
@@ -10,6 +11,7 @@ export type GroupMemberView = {
   isMe: boolean;
   isAI: boolean;
   connected: boolean;
+  equippedTag?: EquippedTagView | null;
 };
 
 type Props = {
@@ -23,6 +25,8 @@ type Props = {
   onComposerFocus: (threadId: string) => void;
   onComposerBlur: (threadId: string) => void;
   aiChatStatuses?: Record<string, AiChatStatusEntry>;
+  tagImages?: Record<string, number>;
+  onInspectTag?: (tag: EquippedTagView, ownerName: string) => void;
   readOnly?: boolean;
 };
 
@@ -37,6 +41,8 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
   onComposerFocus,
   onComposerBlur,
   aiChatStatuses,
+  tagImages,
+  onInspectTag,
   readOnly = false,
 }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -104,6 +110,14 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
                 title={m.connected ? m.name : `${m.name}（离线）`}
               >
                 {m.name}
+                {m.equippedTag && (
+                  <PlayerTagBadge
+                    tag={toBadgeVisualInput(m.equippedTag)}
+                    tagImages={tagImages}
+                    size="xs"
+                    onClick={onInspectTag ? () => onInspectTag(m.equippedTag!, m.name) : undefined}
+                  />
+                )}
                 {m.isMe && <em className="player-chat-group-member-tag">我</em>}
                 {m.isAI && <em className="player-chat-group-member-tag is-ai">AI</em>}
               </span>

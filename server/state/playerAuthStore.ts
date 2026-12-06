@@ -24,6 +24,7 @@ export interface PlayerAccountRecord {
   tagCounts?: Record<string, number>;
   tagLastEarnedAt?: Record<string, number>;
   equippedTagId?: string | null;
+  onlineDiscoverable?: boolean;
 }
 
 export interface PublicPlayerAccount {
@@ -37,6 +38,7 @@ export interface PublicPlayerAccount {
   tagLastEarnedAt: Record<string, number>;
   equippedTagId: string | null;
   equippedTag: EquippedTagView | null;
+  onlineDiscoverable: boolean;
 }
 
 type AccountsFile = {
@@ -144,7 +146,13 @@ function toPublicAccount(acc: PlayerAccountRecord): PublicPlayerAccount {
     tagLastEarnedAt: acc.tagLastEarnedAt ? { ...acc.tagLastEarnedAt } : {},
     equippedTagId: acc.equippedTagId ?? null,
     equippedTag: buildEquippedTagViewFromAccount(acc),
+    onlineDiscoverable: Boolean(acc.onlineDiscoverable),
   };
+}
+
+export function getPublicPlayerAccount(accountId: string): PublicPlayerAccount | null {
+  const acc = accountsById.get(accountId);
+  return acc ? toPublicAccount(acc) : null;
 }
 
 export function validateUsername(raw: unknown): { ok: true; username: string } | { ok: false; message: string } {
@@ -435,6 +443,21 @@ export function setAccountEquippedTag(
     return { ok: false, status: 400, message: "尚未解锁该称号，无法设为招牌佩戴" };
   }
   acc.equippedTagId = tagId;
+  acc.updatedAt = Date.now();
+  persistToDisk();
+  return { ok: true, account: toPublicAccount(acc) };
+}
+
+export function setAccountOnlineDiscoverable(
+  accountId: string,
+  rawEnabled: unknown
+): { ok: true; account: PublicPlayerAccount } | { ok: false; status: number; message: string } {
+  const acc = accountsById.get(accountId);
+  if (!acc) return { ok: false, status: 404, message: "账号不存在" };
+  if (typeof rawEnabled !== "boolean") {
+    return { ok: false, status: 400, message: "参数格式不正确" };
+  }
+  acc.onlineDiscoverable = rawEnabled;
   acc.updatedAt = Date.now();
   persistToDisk();
   return { ok: true, account: toPublicAccount(acc) };

@@ -1,5 +1,5 @@
 import React, { memo, useMemo } from "react";
-import type { AiChatStatusEntry, Transaction } from "../../types";
+import type { AiChatStatusEntry, EquippedTagView, Transaction } from "../../types";
 import type { ChatMessage, ChatThread } from "./types";
 import { mergeThreadMessages } from "./chatMessageUtils";
 import { peerTxSignature, threadMessagesSignature } from "./chatPeerActivity";
@@ -24,6 +24,9 @@ type Props = {
   onComposerBlur: (peerId: string) => void;
   onComposerImeChange?: (active: boolean) => void;
   aiChatStatuses?: Record<string, AiChatStatusEntry>;
+  peerEquippedTag?: EquippedTagView | null;
+  tagImages?: Record<string, number>;
+  onInspectTag?: (tag: EquippedTagView, ownerName: string) => void;
   readOnly?: boolean;
 };
 
@@ -61,6 +64,9 @@ export const ExpandedChatDockPanel = memo<Props>(function ExpandedChatDockPanel(
   onComposerBlur,
   onComposerImeChange,
   aiChatStatuses,
+  peerEquippedTag,
+  tagImages,
+  onInspectTag,
   readOnly = false,
 }) {
   const threadSig = threadMessagesSignature(thread.messages);
@@ -98,6 +104,9 @@ export const ExpandedChatDockPanel = memo<Props>(function ExpandedChatDockPanel(
       onComposerBlur={onComposerBlur}
       onComposerImeChange={onComposerImeChange}
       aiChatStatuses={aiChatStatuses}
+      peerEquippedTag={peerEquippedTag}
+      tagImages={tagImages}
+      onInspectTag={onInspectTag}
       readOnly={readOnly}
     />
   );

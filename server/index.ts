@@ -24,7 +24,7 @@ import { buildLabSessionExport, buildLabSessionWorkbook } from "./lab/labExport.
 import { initLabStore } from "./lab/labStore.js";
 import { registerLabAdminRoutes } from "./lab/labRoutes.js";
 import { setLabRoomListNotifier } from "./lab/labRunner.js";
-import { broadcastAdminRoomList } from "./network/socketHandlers.js";
+import { broadcastAdminRoomList, broadcastOnlinePlayers } from "./network/socketHandlers.js";
 import { isAllowedBuffImageId } from "./util/buffImageIds.js";
 import { isAllowedPersonaImageId } from "./config/personaImageSlugs.js";
 import { isAllowedTagImageId } from "./logic/tagCatalog.js";
@@ -72,6 +72,7 @@ import {
   loginPlayerAccount,
   registerPlayerAccount,
   setAccountEquippedTag,
+  setAccountOnlineDiscoverable,
   updatePlayerNickname,
   verifyPlayerToken,
 } from "./state/playerAuthStore.js";
@@ -815,6 +816,18 @@ app.patch("/api/player/equipped-tag", express.json({ limit: "4kb" }), playerApiL
     }
     if (touched) broadcastUpdate(io, game);
   }
+  broadcastOnlinePlayers(io);
+  res.json({ account: result.account });
+});
+
+app.patch("/api/player/privacy", express.json({ limit: "4kb" }), playerApiLimit, requirePlayerAuth, (req, res) => {
+  const account = (req as express.Request & { playerAccount: NonNullable<ReturnType<typeof verifyPlayerToken>> }).playerAccount;
+  const result = setAccountOnlineDiscoverable(account.id, req.body?.onlineDiscoverable);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.message });
+    return;
+  }
+  broadcastOnlinePlayers(io);
   res.json({ account: result.account });
 });
 
@@ -825,6 +838,7 @@ app.patch("/api/player/profile", express.json({ limit: "4kb" }), playerApiLimit,
     res.status(result.status).json({ error: result.message });
     return;
   }
+  broadcastOnlinePlayers(io);
   res.json({ account: result.account });
 });
 
