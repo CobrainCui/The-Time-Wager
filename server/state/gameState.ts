@@ -274,6 +274,35 @@ export interface MbtiPersona {
   };
 }
 
+export interface SocialChatEvaluation {
+  coordination: number;
+  bridging: number;
+  trustworthiness: number;
+  manipulation: number;
+  chatQualityScore: number;
+  sampleCount: number;
+  source: "llm" | "mock" | "none" | "fallback";
+}
+
+export interface SocialBreakdown {
+  totalScore: number;
+  objectiveScore: number;
+  chatScore: number | null;
+  publicMessages: number;
+  customGroupMessages: number;
+  privateMessages: number;
+  customGroupsCreated: number;
+  customGroupsJoined: number;
+  uniquePartners: number;
+  reciprocalPartners: number;
+  acceptedTransfers: number;
+  mutualTransferPartners: number;
+  supportBuffsToOthers: number;
+  coInvestmentSyncCount: number;
+  chatManipulationBonus: number;
+  bridgeEligible: boolean;
+}
+
 export interface PersonaAnalysis {
   scores: {
     longTermism: number;
@@ -288,10 +317,12 @@ export interface PersonaAnalysis {
     gardener: number;
     trigger: number;
     alchemist: number;
+    bridge?: number;
   };
   primaryPersona: string;  // 命运素描
   primaryPersonaDesc: string;
   mbtiPersona: MbtiPersona; // 决策基因
+  socialBreakdown?: SocialBreakdown;
 }
 
 export interface SlackHitNotice {
@@ -371,6 +402,8 @@ export interface Player {
   socialRankSource?: "auto" | "admin";
   /** 自动评定的简短依据（不进入玩家视角） */
   socialRankReason?: string;
+  /** AI 从群聊与私信提取的多维社交评估（不进入玩家视角） */
+  socialChatEval?: SocialChatEvaluation;
   
   analysisResult?: PersonaAnalysis;
   /** 本局终局评定的高光/整活称号（对全员广播） */
@@ -639,6 +672,8 @@ export interface GameState {
   aiSeats?: number;
   /** 房主选择的目标总人数（4 / 5 / 6 人局） */
   targetSeats?: number;
+  /** 房主开启后仅房主可从在线名单发出邀请 */
+  ownerOnlyInvite?: boolean;
   /** 房主选择的 AI 难度；新建 AI 座位时使用 */
   aiDifficulty?: AiDifficulty;
   /** 等待房不再自动开局；保留字段兼容旧局 */
@@ -800,6 +835,7 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
     autoStartCancelled: true,
     aiSeats: 0,
     targetSeats: 6,
+    ownerOnlyInvite: false,
     autoHostNextActionAt: undefined,
 
     sessionTelemetry: emptySessionTelemetry(),

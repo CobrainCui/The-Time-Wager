@@ -95,6 +95,25 @@ export interface LongTermProgress {
   roundSlices?: number[];
 }
 
+export interface SocialBreakdown {
+  totalScore: number;
+  objectiveScore: number;
+  chatScore: number | null;
+  publicMessages: number;
+  customGroupMessages: number;
+  privateMessages: number;
+  customGroupsCreated: number;
+  customGroupsJoined: number;
+  uniquePartners: number;
+  reciprocalPartners: number;
+  acceptedTransfers: number;
+  mutualTransferPartners: number;
+  supportBuffsToOthers: number;
+  coInvestmentSyncCount: number;
+  chatManipulationBonus: number;
+  bridgeEligible: boolean;
+}
+
 export interface PersonaAnalysis {
   scores: {
     longTermism: number;
@@ -109,6 +128,7 @@ export interface PersonaAnalysis {
     gardener: number;
     trigger: number;
     alchemist: number;
+    bridge?: number;
   };
   primaryPersona: string;   // 命运素描
   primaryPersonaDesc: string;
@@ -124,6 +144,7 @@ export interface PersonaAnalysis {
     };
     axisScores: { longShort: number; riskConserv: number; disruptFollow: number; profitSocial: number };
   };
+  socialBreakdown?: SocialBreakdown;
 }
 
 export interface SlackHitNotice {
@@ -421,6 +442,8 @@ export interface GameState {
   aiSeats?: number;
   /** 房主选择的目标人数（4 / 5 / 6 人局） */
   targetSeats?: number;
+  /** 房主开启后仅房主可从在线名单发出邀请 */
+  ownerOnlyInvite?: boolean;
   /** 房主选择的 AI 难度 */
   aiDifficulty?: "easy" | "normal" | "hard";
   /** 房主手动取消了 30 秒自动开局（想等朋友） */

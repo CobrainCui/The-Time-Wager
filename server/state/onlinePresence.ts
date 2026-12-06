@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { GameState } from "./gameState.js";
 import type { EquippedTagView } from "../logic/tagCatalog.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
@@ -15,21 +15,57 @@ export interface OnlinePlayerView {
   name: string;
   isGuest: boolean;
   status: OnlineStatus;
-  roomId?: string;
+  inMyRoom: boolean;
   equippedTag: EquippedTagView | null;
+}
+
+export interface OutgoingInviteView {
+  inviteId: string;
+  targetPresenceId: string;
+  targetName: string;
+  roomId: string;
+  expiresAt: number;
+}
+
+export interface BlockedSenderView {
+  presenceId: string;
+  name: string;
 }
 
 export interface PendingRoomInvite {
   inviteId: string;
   roomId: string;
   fromPresenceId: string;
+  fromIdentityKey: string;
   fromSocketId: string;
+  fromIp?: string;
   fromName: string;
   fromIsGuest: boolean;
   fromEquippedTag: EquippedTagView | null;
   toPresenceId: string;
+  toIdentityKey: string;
+  toName: string;
+  humanCount: number;
+  aiCount: number;
+  targetSeats: number;
   createdAt: number;
   expiresAt: number;
+}
+
+export type InviteRevokeReason =
+  | "cancelled"
+  | "expired"
+  | "room_started"
+  | "room_dissolved"
+  | "room_full"
+  | "inviter_left"
+  | "account_invalidated"
+  | "resolved_elsewhere";
+
+export interface RevokedInviteNotice {
+  invite: PendingRoomInvite;
+  targetSocketIds: string[];
+  inviterSocketIds: string[];
 }
 
 interface PresenceConnection {
@@ -38,6 +74,7 @@ interface PresenceConnection {
   guestName?: string;
   guestVisible: boolean;
   subscribed: boolean;
+  ip?: string;
 }
 
 export interface PresenceSyncInput {
@@ -46,12 +83,20 @@ export interface PresenceSyncInput {
   guestName?: unknown;
   guestVisible?: unknown;
   subscribe?: boolean;
+  ip?: string;
 }
 
 export type AccountLookup = (accountId: string) => PublicPlayerAccount | null;
 
 export const INVITE_COOLDOWN_MS = 30_000;
+export const DECLINE_COOLDOWN_1_MS = 120_000;
+export const DECLINE_COOLDOWN_2_MS = 600_000;
+export const DECLINE_DECAY_MS = 30 * 60_000;
+export const GUEST_BLOCK_IP_COOLDOWN_MS = 600_000;
 export const INVITE_TTL_MS = 60_000;
+export const MAX_PENDING_INVITES_PER_RECIPIENT = 3;
+export const MAX_PENDING_INVITES_PER_ROOM = 8;
+export const MAX_VISIBLE_PLAYERS_SNAPSHOT = 100;
 const MAX_HUMAN_SEATS = 6;
 
 const STATUS_PRIORITY: Record<OnlineStatus, number> = {
@@ -66,20 +111,44 @@ const LIST_SORT_ORDER: Record<OnlineStatus, number> = {
   playing: 2,
 };
 
+interface InternalVisibleEntry {
+  presenceId: string;
+  identityKey: string;
+  name: string;
+  isGuest: boolean;
+  status: OnlineStatus;
+  roomId?: string;
+  equippedTag: EquippedTagView | null;
+}
+
 export class OnlinePresenceStore {
   private connections = new Map<string, PresenceConnection>();
   private pendingInvites = new Map<string, PendingRoomInvite>();
+  /** key -> cooldownUntil timestamp */
   private inviteCooldowns = new Map<string, number>();
+  /** key -> recent explicit decline counter */
+  private declineCounts = new Map<string, { count: number; updatedAt: number }>();
+  /** blockerIdentityKey -> Map<senderIdentityKey, BlockedSenderView & { blockedAt, blockedIp? }> */
+  private blockedByIdentity = new Map<
+    string,
+    Map<string, { presenceId: string; name: string; blockedAt: number; blockedIp?: string }>
+  >();
+  private publicIdToIdentityKey = new Map<string, string>();
+  private idSecret: Buffer;
   private lookupAccount: AccountLookup;
 
   constructor(lookupAccount: AccountLookup = getPublicPlayerAccount) {
     this.lookupAccount = lookupAccount;
+    this.idSecret = randomBytes(32);
   }
 
   clear(): void {
     this.connections.clear();
     this.pendingInvites.clear();
     this.inviteCooldowns.clear();
+    this.declineCounts.clear();
+    this.blockedByIdentity.clear();
+    this.publicIdToIdentityKey.clear();
   }
 
   syncConnection(input: PresenceSyncInput): {
@@ -87,9 +156,11 @@ export class OnlinePresenceStore {
     message?: string;
     changed: boolean;
     selfVisible: boolean;
+    revoked: RevokedInviteNotice[];
   } {
     const prev = this.connections.get(input.socketId);
     const prevKey = prev ? this.snapshotKey(prev) : "";
+    const prevIdentityKey = prev ? this.identityKeyForConnection(prev) : undefined;
 
     const next: PresenceConnection = {
       socketId: input.socketId,
@@ -100,10 +171,10 @@ export class OnlinePresenceStore {
         typeof input.subscribe === "boolean"
           ? input.subscribe
           : (prev?.subscribed ?? false),
+      ip: input.ip ?? prev?.ip,
     };
 
     if (next.accountId) {
-      // 已登录用户不保留游客临时可见状态
       next.guestVisible = false;
       next.guestName = undefined;
     } else {
@@ -112,13 +183,13 @@ export class OnlinePresenceStore {
         if (trimmed) {
           const check = validateNickname(trimmed);
           if (!check.ok) {
-            // 若用户只是静默同步状态且没主动开启可见，忽略非法历史昵称
             if (input.guestVisible === true) {
               return {
                 ok: false,
                 message: check.message,
                 changed: false,
                 selfVisible: false,
+                revoked: [],
               };
             }
           } else {
@@ -133,38 +204,60 @@ export class OnlinePresenceStore {
         if (input.guestVisible && !next.guestName) {
           return {
             ok: false,
-            message: "先填一个昵称，才能公开在线",
+            message: "先填一个合法昵称，才能公开在线",
             changed: false,
             selfVisible: false,
+            revoked: [],
           };
         }
         next.guestVisible = input.guestVisible;
       } else if (prev?.accountId) {
-        // 刚从登录态退出成游客，默认恢复隐身
         next.guestVisible = false;
       }
     }
 
     this.connections.set(input.socketId, next);
+    const nextIdentityKey = this.identityKeyForConnection(next);
+    this.publicPresenceIdForIdentityKey(nextIdentityKey);
+
+    const revoked: RevokedInviteNotice[] = [];
+    if (prevIdentityKey && prevIdentityKey !== nextIdentityKey) {
+      for (const [id, inv] of this.pendingInvites.entries()) {
+        if (inv.fromSocketId === input.socketId || inv.toIdentityKey === prevIdentityKey) {
+          this.pendingInvites.delete(id);
+          revoked.push({
+            invite: inv,
+            targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+            inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+          });
+        }
+      }
+    }
+
     const nextKey = this.snapshotKey(next);
     return {
       ok: true,
       changed: prevKey !== nextKey,
       selfVisible: this.isConnectionVisible(next),
+      revoked,
     };
   }
 
-  setSubscribed(socketId: string, subscribed: boolean): void {
+  setSubscribed(socketId: string, subscribed: boolean, ip?: string): void {
     const prev = this.connections.get(socketId);
     if (prev) {
       prev.subscribed = subscribed;
+      if (ip) prev.ip = ip;
       return;
     }
-    this.connections.set(socketId, {
+    const conn: PresenceConnection = {
       socketId,
       guestVisible: false,
       subscribed,
-    });
+      ...(ip ? { ip } : {}),
+    };
+    this.connections.set(socketId, conn);
+    this.publicPresenceIdForIdentityKey(this.identityKeyForConnection(conn));
   }
 
   getSubscribedSocketIds(): string[] {
@@ -175,88 +268,291 @@ export class OnlinePresenceStore {
     return out;
   }
 
-  removeSocket(socketId: string): { changed: boolean } {
+  removeSocket(socketId: string): {
+    changed: boolean;
+    revoked: RevokedInviteNotice[];
+  } {
     const prev = this.connections.get(socketId);
-    if (!prev) return { changed: false };
+    if (!prev) return { changed: false, revoked: [] };
     const wasVisible = this.isConnectionVisible(prev);
-    const removedPresenceId = this.presenceIdForConnection(prev);
+    const removedIdentityKey = this.identityKeyForConnection(prev);
     this.connections.delete(socketId);
 
+    const revoked: RevokedInviteNotice[] = [];
     for (const [id, inv] of this.pendingInvites.entries()) {
       if (inv.fromSocketId === socketId) {
         this.pendingInvites.delete(id);
+        revoked.push({
+          invite: inv,
+          targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
         continue;
       }
       if (
-        inv.toPresenceId === removedPresenceId &&
-        this.socketsForPresence(removedPresenceId).length === 0
+        inv.toIdentityKey === removedIdentityKey &&
+        this.socketsForIdentityKey(removedIdentityKey).length === 0
       ) {
         this.pendingInvites.delete(id);
+        revoked.push({
+          invite: inv,
+          targetSocketIds: [],
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
       }
     }
-    return { changed: wasVisible };
+    return { changed: wasVisible, revoked };
+  }
+
+  invalidateAccount(accountId: string): {
+    changed: boolean;
+    removedSocketIds: string[];
+    revoked: RevokedInviteNotice[];
+  } {
+    const targetIdentityKey = `acc:${accountId}`;
+    const removedSocketIds: string[] = [];
+    let changed = false;
+    for (const [sid, conn] of this.connections.entries()) {
+      if (conn.accountId === accountId) {
+        if (this.isConnectionVisible(conn)) changed = true;
+        removedSocketIds.push(sid);
+        this.connections.delete(sid);
+      }
+    }
+    const revoked: RevokedInviteNotice[] = [];
+    for (const [id, inv] of this.pendingInvites.entries()) {
+      if (inv.fromIdentityKey === targetIdentityKey || inv.toIdentityKey === targetIdentityKey) {
+        this.pendingInvites.delete(id);
+        revoked.push({
+          invite: inv,
+          targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
+      }
+    }
+    return { changed, removedSocketIds, revoked };
+  }
+
+  getGuestName(socketId: string): string | undefined {
+    const conn = this.connections.get(socketId);
+    if (!conn || conn.accountId) return undefined;
+    return conn.guestName;
+  }
+
+  getConnectionIdentity(socketId: string): {
+    identityKey: string;
+    presenceId: string;
+    accountId?: string;
+    name?: string;
+    isGuest: boolean;
+    ip?: string;
+  } | null {
+    const conn = this.connections.get(socketId);
+    if (!conn) return null;
+    const identityKey = this.identityKeyForConnection(conn);
+    const presenceId = this.publicPresenceIdForIdentityKey(identityKey);
+    const resolved = this.resolveIdentity(conn);
+    return {
+      identityKey,
+      presenceId,
+      accountId: conn.accountId,
+      name: resolved?.name,
+      isGuest: !conn.accountId,
+      ip: conn.ip,
+    };
   }
 
   getSnapshotForSocket(
     socketId: string,
-    rooms: Record<string, GameState>
+    rooms: Record<string, GameState>,
+    viewerRoomId?: string,
+    now = Date.now()
   ): {
     players: OnlinePlayerView[];
     selfVisible: boolean;
     selfPresenceId: string | null;
+    cooldowns: Record<string, number>;
+    outgoingInvites: OutgoingInviteView[];
+    blockedPlayers: BlockedSenderView[];
+    invitableCount: number;
   } {
     const conn = this.connections.get(socketId);
-    const selfPresenceId = conn ? this.presenceIdForConnection(conn) : null;
+    const selfIdentityKey = conn ? this.identityKeyForConnection(conn) : null;
+    const selfPresenceId = selfIdentityKey
+      ? this.publicPresenceIdForIdentityKey(selfIdentityKey)
+      : null;
     const selfVisible = conn ? this.isConnectionVisible(conn) : false;
-    const allVisible = this.listVisiblePlayers(rooms);
-    const players = selfPresenceId
-      ? allVisible.filter((p) => p.presenceId !== selfPresenceId)
+
+    const allVisible = this.listVisibleEntries(rooms);
+    const others = selfIdentityKey
+      ? allVisible.filter((p) => p.identityKey !== selfIdentityKey)
       : allVisible;
-    return { players, selfVisible, selfPresenceId };
-  }
 
-  listVisiblePlayers(rooms: Record<string, GameState>): OnlinePlayerView[] {
-    const grouped = new Map<
-      string,
-      { view: OnlinePlayerView; priority: number }
-    >();
-
-    for (const conn of this.connections.values()) {
-      if (!this.isConnectionVisible(conn)) continue;
-      const presenceId = this.presenceIdForConnection(conn);
-      const identity = this.resolveIdentity(conn);
-      if (!identity) continue;
-
-      const roomState = this.resolveSocketRoomStatus(
-        conn.socketId,
-        conn.accountId,
-        rooms
-      );
-      const priority = STATUS_PRIORITY[roomState.status];
-      const existing = grouped.get(presenceId);
-      if (!existing || priority > existing.priority) {
-        grouped.set(presenceId, {
-          priority,
-          view: {
-            presenceId,
-            name: identity.name,
-            isGuest: identity.isGuest,
-            status: roomState.status,
-            ...(roomState.roomId ? { roomId: roomState.roomId } : {}),
-            equippedTag: identity.equippedTag,
-          },
+    let invitableCount = 0;
+    const mapped: OnlinePlayerView[] = [];
+    for (const p of others) {
+      const inMyRoom = Boolean(viewerRoomId && p.status === "waiting" && p.roomId === viewerRoomId);
+      if (p.status === "idle" || (p.status === "waiting" && !inMyRoom)) {
+        invitableCount += 1;
+      }
+      if (mapped.length < MAX_VISIBLE_PLAYERS_SNAPSHOT) {
+        mapped.push({
+          presenceId: p.presenceId,
+          name: p.name,
+          isGuest: p.isGuest,
+          status: p.status,
+          inMyRoom,
+          equippedTag: p.equippedTag,
         });
       }
     }
 
-    return [...grouped.values()]
-      .map((entry) => entry.view)
-      .sort((a, b) => {
-        const sDiff = LIST_SORT_ORDER[a.status] - LIST_SORT_ORDER[b.status];
-        if (sDiff !== 0) return sDiff;
-        if (a.isGuest !== b.isGuest) return a.isGuest ? 1 : -1;
-        return a.name.localeCompare(b.name, "zh-CN");
-      });
+    const cooldowns: Record<string, number> = {};
+    if (selfIdentityKey) {
+      for (const p of others) {
+        const until = this.effectiveCooldownUntil(
+          selfIdentityKey,
+          !conn?.accountId ? conn?.ip : undefined,
+          p.identityKey,
+          now
+        );
+        if (until > now) {
+          cooldowns[p.presenceId] = until;
+        }
+      }
+    }
+
+    const outgoingInvites: OutgoingInviteView[] = [];
+    if (selfIdentityKey) {
+      for (const inv of this.pendingInvites.values()) {
+        if (now >= inv.expiresAt) continue;
+        if (inv.fromIdentityKey === selfIdentityKey) {
+          outgoingInvites.push({
+            inviteId: inv.inviteId,
+            targetPresenceId: inv.toPresenceId,
+            targetName: inv.toName,
+            roomId: inv.roomId,
+            expiresAt: inv.expiresAt,
+          });
+        }
+      }
+    }
+
+    const blockedPlayers: BlockedSenderView[] = [];
+    if (selfIdentityKey) {
+      const blockMap = this.blockedByIdentity.get(selfIdentityKey);
+      if (blockMap) {
+        for (const entry of blockMap.values()) {
+          blockedPlayers.push({ presenceId: entry.presenceId, name: entry.name });
+        }
+      }
+    }
+
+    return {
+      players: mapped,
+      selfVisible,
+      selfPresenceId,
+      cooldowns,
+      outgoingInvites,
+      blockedPlayers,
+      invitableCount,
+    };
+  }
+
+  listVisiblePlayers(
+    rooms: Record<string, GameState>,
+    viewerRoomId?: string
+  ): OnlinePlayerView[] {
+    return this.listVisibleEntries(rooms)
+      .slice(0, MAX_VISIBLE_PLAYERS_SNAPSHOT)
+      .map((p) => ({
+        presenceId: p.presenceId,
+        name: p.name,
+        isGuest: p.isGuest,
+        status: p.status,
+        inMyRoom: Boolean(viewerRoomId && p.status === "waiting" && p.roomId === viewerRoomId),
+        equippedTag: p.equippedTag,
+      }));
+  }
+
+  canInviteTarget(input: {
+    fromSocketId: string;
+    targetPresenceId: string;
+    rooms: Record<string, GameState>;
+    fromRoomId?: string;
+    fromIp?: string;
+    now?: number;
+  }):
+    | {
+        ok: true;
+        target: InternalVisibleEntry;
+        fromIdentityKey: string;
+        fromPresenceId: string;
+        fromIsGuest: boolean;
+        fromIp?: string;
+        targetSocketIds: string[];
+      }
+    | { ok: false; message: string } {
+    const now = input.now ?? Date.now();
+    const fromConn = this.connections.get(input.fromSocketId);
+    const fromIdentityKey = fromConn
+      ? this.identityKeyForConnection(fromConn)
+      : `guest:${input.fromSocketId}`;
+    const fromPresenceId = this.publicPresenceIdForIdentityKey(fromIdentityKey);
+    const fromIsGuest = !fromConn?.accountId;
+    const fromIp = input.fromIp ?? fromConn?.ip;
+
+    const targetIdentityKey = this.publicIdToIdentityKey.get(input.targetPresenceId);
+    if (targetIdentityKey === fromIdentityKey || input.targetPresenceId === fromPresenceId) {
+      return { ok: false, message: "不能邀请自己" };
+    }
+
+    const visibleEntries = this.listVisibleEntries(input.rooms);
+    const target = visibleEntries.find((p) => p.presenceId === input.targetPresenceId);
+    if (!target) {
+      return { ok: false, message: "对方已下线或隐身" };
+    }
+    if (target.status === "playing") {
+      return { ok: false, message: "对方正在打局中" };
+    }
+    if (input.fromRoomId && target.status === "waiting" && target.roomId === input.fromRoomId) {
+      return { ok: false, message: "对方已在这个房间里" };
+    }
+
+    if (this.isBlockedBy(target.identityKey, fromIdentityKey)) {
+      return { ok: false, message: "对方暂不方便接收邀请" };
+    }
+
+    const cooldownUntil = this.effectiveCooldownUntil(
+      fromIdentityKey,
+      fromIsGuest ? fromIp : undefined,
+      target.identityKey,
+      now
+    );
+    if (cooldownUntil > now) {
+      const remainSec = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+      return { ok: false, message: `${remainSec} 秒后再邀` };
+    }
+
+    const recipientPending = this.countPendingForRecipient(target.identityKey, now);
+    if (recipientPending >= MAX_PENDING_INVITES_PER_RECIPIENT) {
+      return { ok: false, message: "对方当前待处理邀请较多，请稍后再试" };
+    }
+
+    const targetSocketIds = this.socketsForIdentityKey(target.identityKey);
+    if (targetSocketIds.length === 0) {
+      return { ok: false, message: "对方暂不在线" };
+    }
+
+    return {
+      ok: true,
+      target,
+      fromIdentityKey,
+      fromPresenceId,
+      fromIsGuest,
+      fromIp,
+      targetSocketIds,
+    };
   }
 
   createRoomInvite(input: {
@@ -264,6 +560,7 @@ export class OnlinePresenceStore {
     fromRoomId: string | undefined;
     targetPresenceId: string;
     rooms: Record<string, GameState>;
+    fromIp?: string;
     now?: number;
   }):
     | {
@@ -274,7 +571,7 @@ export class OnlinePresenceStore {
       }
     | { ok: false; message: string } {
     const now = input.now ?? Date.now();
-    this.pruneExpired(now);
+    this.sweepExpired(now);
 
     const roomId = input.fromRoomId;
     const game = roomId ? input.rooms[roomId] : undefined;
@@ -290,119 +587,108 @@ export class OnlinePresenceStore {
     if (!inviterSeat) {
       return { ok: false, message: "未找到你的房间座位" };
     }
+    if (game.ownerOnlyInvite && game.roomOwnerId && inviterSeat.id !== game.roomOwnerId) {
+      return { ok: false, message: "房主已开启「仅房主可邀请」" };
+    }
     const humanCount = game.players.filter((p) => !isAiPlayer(p)).length;
     if (humanCount >= MAX_HUMAN_SEATS) {
       return { ok: false, message: "房间满 6 人了" };
     }
 
+    const targetCheck = this.canInviteTarget({
+      fromSocketId: input.fromSocketId,
+      targetPresenceId: input.targetPresenceId,
+      rooms: input.rooms,
+      fromRoomId: game.roomId,
+      fromIp: input.fromIp,
+      now,
+    });
+    if (!targetCheck.ok) return targetCheck;
+
+    const { target, fromIdentityKey, fromPresenceId, fromIsGuest, fromIp, targetSocketIds } =
+      targetCheck;
+
+    let roomPending = 0;
+    for (const inv of this.pendingInvites.values()) {
+      if (inv.roomId !== game.roomId) continue;
+      if (inv.toIdentityKey === target.identityKey) {
+        return { ok: false, message: "已向对方发送过本房间邀请，请等待回应" };
+      }
+      roomPending += 1;
+    }
+    if (roomPending >= MAX_PENDING_INVITES_PER_ROOM) {
+      return { ok: false, message: "本房间同时发出的待处理邀请已达上限" };
+    }
+
     const fromConn = this.connections.get(input.fromSocketId);
-    const fromPresenceId = fromConn
-      ? this.presenceIdForConnection(fromConn)
-      : `socket:${input.fromSocketId}`;
-    if (input.targetPresenceId === fromPresenceId) {
-      return { ok: false, message: "不能邀请自己" };
-    }
-
-    const visiblePlayers = this.listVisiblePlayers(input.rooms);
-    const target = visiblePlayers.find(
-      (p) => p.presenceId === input.targetPresenceId
-    );
-    if (!target) {
-      return { ok: false, message: "对方已下线或隐身" };
-    }
-    if (target.status === "playing") {
-      return { ok: false, message: "对方正在打局中" };
-    }
-    if (target.status === "waiting" && target.roomId === game.roomId) {
-      return { ok: false, message: "对方已在这个房间里" };
-    }
-
-    const cooldownKey = `${fromPresenceId}->${target.presenceId}`;
-    const lastSentAt = this.inviteCooldowns.get(cooldownKey);
-    if (lastSentAt != null && now - lastSentAt < INVITE_COOLDOWN_MS) {
-      const remainSec = Math.max(
-        1,
-        Math.ceil((INVITE_COOLDOWN_MS - (now - lastSentAt)) / 1000)
-      );
-      return { ok: false, message: `${remainSec} 秒后再邀` };
-    }
-
-    const targetSocketIds = this.socketsForPresence(target.presenceId);
-    if (targetSocketIds.length === 0) {
-      return { ok: false, message: "对方暂不在线" };
-    }
-
-    const fromAccount = fromConn?.accountId
-      ? this.lookupAccount(fromConn.accountId)
-      : null;
-    const fromIsGuest = !fromAccount;
-    const fromName = inviterSeat.name || fromAccount?.nickname || "玩家";
-    const fromEquippedTag =
-      inviterSeat.equippedTag ?? fromAccount?.equippedTag ?? null;
+    const fromAccount = fromConn?.accountId ? this.lookupAccount(fromConn.accountId) : null;
+    const rawFromName = inviterSeat.name || fromAccount?.nickname || "玩家";
+    const nickCheck = validateNickname(rawFromName);
+    const fromName = nickCheck.ok ? nickCheck.nickname : "玩家";
+    const fromEquippedTag = inviterSeat.equippedTag ?? fromAccount?.equippedTag ?? null;
+    const aiCount = game.players.filter((p) => isAiPlayer(p)).length;
+    const targetSeats = Math.max(4, Math.min(MAX_HUMAN_SEATS, game.targetSeats ?? MAX_HUMAN_SEATS));
 
     const invite: PendingRoomInvite = {
       inviteId: randomUUID(),
       roomId: game.roomId,
       fromPresenceId,
+      fromIdentityKey,
       fromSocketId: input.fromSocketId,
+      ...(fromIp ? { fromIp } : {}),
       fromName,
       fromIsGuest,
       fromEquippedTag,
       toPresenceId: target.presenceId,
+      toIdentityKey: target.identityKey,
+      toName: target.name,
+      humanCount,
+      aiCount,
+      targetSeats,
       createdAt: now,
       expiresAt: now + INVITE_TTL_MS,
     };
 
     this.pendingInvites.set(invite.inviteId, invite);
-    this.inviteCooldowns.set(cooldownKey, now);
+    const cooldownUntil = now + INVITE_COOLDOWN_MS;
+    this.inviteCooldowns.set(`${fromIdentityKey}->${target.identityKey}`, cooldownUntil);
+    if (fromIsGuest && fromIp) {
+      this.inviteCooldowns.set(`ip:${fromIp}->${target.identityKey}`, cooldownUntil);
+    }
 
     return {
       ok: true,
       invite,
       targetSocketIds,
-      cooldownUntil: now + INVITE_COOLDOWN_MS,
+      cooldownUntil,
     };
   }
 
-  resolveRoomInvite(input: {
+  peekInviteForResponder(input: {
     inviteId: string;
     responderSocketId: string;
-    accept: boolean;
     rooms: Record<string, GameState>;
     now?: number;
   }):
-    | {
-        ok: true;
-        accepted: boolean;
-        invite: PendingRoomInvite;
-        responderName: string;
-      }
+    | { ok: true; invite: PendingRoomInvite; responderName: string }
     | { ok: false; message: string } {
     const now = input.now ?? Date.now();
-    this.pruneExpired(now);
-
     const invite = this.pendingInvites.get(input.inviteId);
-    if (!invite) {
+    if (!invite || now >= invite.expiresAt) {
+      if (invite) this.pendingInvites.delete(input.inviteId);
       return { ok: false, message: "邀请已失效或已过期" };
     }
 
     const responderConn = this.connections.get(input.responderSocketId);
-    const responderPresenceId = responderConn
-      ? this.presenceIdForConnection(responderConn)
+    const responderIdentityKey = responderConn
+      ? this.identityKeyForConnection(responderConn)
       : `guest:${input.responderSocketId}`;
-    if (responderPresenceId !== invite.toPresenceId) {
+    if (responderIdentityKey !== invite.toIdentityKey) {
       return { ok: false, message: "该邀请不属于当前账号" };
     }
 
-    this.pendingInvites.delete(input.inviteId);
-    const responderIdentity = responderConn
-      ? this.resolveIdentity(responderConn)
-      : null;
+    const responderIdentity = responderConn ? this.resolveIdentity(responderConn) : null;
     const responderName = responderIdentity?.name ?? "对方";
-
-    if (!input.accept) {
-      return { ok: true, accepted: false, invite, responderName };
-    }
 
     const game = input.rooms[invite.roomId];
     if (!game) {
@@ -426,31 +712,427 @@ export class OnlinePresenceStore {
       return { ok: false, message: "你已在这个房间里" };
     }
 
-    return { ok: true, accepted: true, invite, responderName };
+    return { ok: true, invite, responderName };
   }
 
-  private pruneExpired(now: number): void {
+  consumeInvite(
+    inviteId: string,
+    consumedBySocketId: string
+  ): {
+    invite: PendingRoomInvite | null;
+    responderOtherSocketIds: string[];
+    inviterSocketIds: string[];
+  } {
+    const invite = this.pendingInvites.get(inviteId) ?? null;
+    if (!invite) {
+      return { invite: null, responderOtherSocketIds: [], inviterSocketIds: [] };
+    }
+    this.pendingInvites.delete(inviteId);
+    const responderOtherSocketIds = this.socketsForIdentityKey(invite.toIdentityKey).filter(
+      (sid) => sid !== consumedBySocketId
+    );
+    const inviterSocketIds = this.socketsForIdentityKey(invite.fromIdentityKey);
+    return { invite, responderOtherSocketIds, inviterSocketIds };
+  }
+
+  declineRoomInvite(input: {
+    inviteId: string;
+    responderSocketId: string;
+    now?: number;
+  }):
+    | {
+        ok: true;
+        invite: PendingRoomInvite;
+        responderName: string;
+        responderOtherSocketIds: string[];
+        inviterSocketIds: string[];
+        cooldownUntil: number;
+      }
+    | { ok: false; message: string } {
+    const now = input.now ?? Date.now();
+    const invite = this.pendingInvites.get(input.inviteId);
+    if (!invite || now >= invite.expiresAt) {
+      if (invite) this.pendingInvites.delete(input.inviteId);
+      return { ok: false, message: "邀请已失效或已过期" };
+    }
+
+    const responderConn = this.connections.get(input.responderSocketId);
+    const responderIdentityKey = responderConn
+      ? this.identityKeyForConnection(responderConn)
+      : `guest:${input.responderSocketId}`;
+    if (responderIdentityKey !== invite.toIdentityKey) {
+      return { ok: false, message: "该邀请不属于当前账号" };
+    }
+
+    this.pendingInvites.delete(input.inviteId);
+    const responderIdentity = responderConn ? this.resolveIdentity(responderConn) : null;
+    const responderName = responderIdentity?.name ?? invite.toName ?? "对方";
+
+    const declineKey = `${invite.fromIdentityKey}->${invite.toIdentityKey}`;
+    const prevDecline = this.declineCounts.get(declineKey);
+    const prevCount =
+      prevDecline && now - prevDecline.updatedAt < DECLINE_DECAY_MS ? prevDecline.count : 0;
+    const nextCount = prevCount + 1;
+    this.declineCounts.set(declineKey, { count: nextCount, updatedAt: now });
+
+    const duration = nextCount >= 2 ? DECLINE_COOLDOWN_2_MS : DECLINE_COOLDOWN_1_MS;
+    const cooldownUntil = now + duration;
+    this.inviteCooldowns.set(declineKey, cooldownUntil);
+    if (invite.fromIsGuest && invite.fromIp) {
+      this.inviteCooldowns.set(`ip:${invite.fromIp}->${invite.toIdentityKey}`, cooldownUntil);
+    }
+
+    return {
+      ok: true,
+      invite,
+      responderName,
+      responderOtherSocketIds: this.socketsForIdentityKey(invite.toIdentityKey).filter(
+        (sid) => sid !== input.responderSocketId
+      ),
+      inviterSocketIds: this.socketsForIdentityKey(invite.fromIdentityKey),
+      cooldownUntil,
+    };
+  }
+
+  /** Backward-compatible helper used by unit tests or direct single-call consumers */
+  resolveRoomInvite(input: {
+    inviteId: string;
+    responderSocketId: string;
+    accept: boolean;
+    rooms: Record<string, GameState>;
+    now?: number;
+  }):
+    | {
+        ok: true;
+        accepted: boolean;
+        invite: PendingRoomInvite;
+        responderName: string;
+      }
+    | { ok: false; message: string } {
+    if (!input.accept) {
+      const res = this.declineRoomInvite({
+        inviteId: input.inviteId,
+        responderSocketId: input.responderSocketId,
+        now: input.now,
+      });
+      if (!res.ok) return res;
+      return {
+        ok: true,
+        accepted: false,
+        invite: res.invite,
+        responderName: res.responderName,
+      };
+    }
+    const peek = this.peekInviteForResponder({
+      inviteId: input.inviteId,
+      responderSocketId: input.responderSocketId,
+      rooms: input.rooms,
+      now: input.now,
+    });
+    if (!peek.ok) return peek;
+    this.consumeInvite(input.inviteId, input.responderSocketId);
+    return {
+      ok: true,
+      accepted: true,
+      invite: peek.invite,
+      responderName: peek.responderName,
+    };
+  }
+
+  cancelRoomInvite(input: {
+    inviteId: string;
+    requesterSocketId: string;
+    now?: number;
+  }):
+    | {
+        ok: true;
+        invite: PendingRoomInvite;
+        targetSocketIds: string[];
+        inviterSocketIds: string[];
+      }
+    | { ok: false; message: string } {
+    const now = input.now ?? Date.now();
+    const invite = this.pendingInvites.get(input.inviteId);
+    if (!invite || now >= invite.expiresAt) {
+      if (invite) this.pendingInvites.delete(input.inviteId);
+      return { ok: false, message: "该邀请已过期或已处理" };
+    }
+    const conn = this.connections.get(input.requesterSocketId);
+    const requesterIdentityKey = conn
+      ? this.identityKeyForConnection(conn)
+      : `guest:${input.requesterSocketId}`;
+    if (
+      invite.fromSocketId !== input.requesterSocketId &&
+      invite.fromIdentityKey !== requesterIdentityKey
+    ) {
+      return { ok: false, message: "只能撤回自己发出的邀请" };
+    }
+    this.pendingInvites.delete(input.inviteId);
+    return {
+      ok: true,
+      invite,
+      targetSocketIds: this.socketsForIdentityKey(invite.toIdentityKey),
+      inviterSocketIds: this.socketsForIdentityKey(invite.fromIdentityKey),
+    };
+  }
+
+  blockSenderByInvite(input: {
+    inviteId: string;
+    responderSocketId: string;
+    now?: number;
+  }):
+    | {
+        ok: true;
+        blockedPresenceId: string;
+        blockedName: string;
+        dismissedInviteIds: string[];
+        responderSocketIds: string[];
+        inviterSocketIds: string[];
+        responderName: string;
+        invite: PendingRoomInvite;
+      }
+    | { ok: false; message: string } {
+    const now = input.now ?? Date.now();
+    const invite = this.pendingInvites.get(input.inviteId);
+    if (!invite) {
+      return { ok: false, message: "邀请已失效" };
+    }
+    const responderConn = this.connections.get(input.responderSocketId);
+    const responderIdentityKey = responderConn
+      ? this.identityKeyForConnection(responderConn)
+      : `guest:${input.responderSocketId}`;
+    if (responderIdentityKey !== invite.toIdentityKey) {
+      return { ok: false, message: "无权操作该邀请" };
+    }
+
+    let blockMap = this.blockedByIdentity.get(responderIdentityKey);
+    if (!blockMap) {
+      blockMap = new Map();
+      this.blockedByIdentity.set(responderIdentityKey, blockMap);
+    }
+    blockMap.set(invite.fromIdentityKey, {
+      presenceId: invite.fromPresenceId,
+      name: invite.fromName,
+      blockedAt: now,
+      ...(invite.fromIsGuest && invite.fromIp ? { blockedIp: invite.fromIp } : {}),
+    });
+
+    if (invite.fromIsGuest && invite.fromIp) {
+      this.inviteCooldowns.set(
+        `ip:${invite.fromIp}->${responderIdentityKey}`,
+        now + GUEST_BLOCK_IP_COOLDOWN_MS
+      );
+    }
+
+    const dismissedInviteIds: string[] = [];
+    for (const [id, pending] of this.pendingInvites.entries()) {
+      if (
+        pending.toIdentityKey === responderIdentityKey &&
+        pending.fromIdentityKey === invite.fromIdentityKey
+      ) {
+        this.pendingInvites.delete(id);
+        dismissedInviteIds.push(id);
+      }
+    }
+
+    const responderIdentity = responderConn ? this.resolveIdentity(responderConn) : null;
+    const responderName = responderIdentity?.name ?? invite.toName ?? "对方";
+
+    return {
+      ok: true,
+      blockedPresenceId: invite.fromPresenceId,
+      blockedName: invite.fromName,
+      dismissedInviteIds,
+      responderSocketIds: this.socketsForIdentityKey(responderIdentityKey),
+      inviterSocketIds: this.socketsForIdentityKey(invite.fromIdentityKey),
+      responderName,
+      invite,
+    };
+  }
+
+  unblockSender(input: {
+    socketId: string;
+    targetPresenceId: string;
+  }): { ok: boolean; unblockedName?: string } {
+    const conn = this.connections.get(input.socketId);
+    if (!conn) return { ok: false };
+    const selfIdentityKey = this.identityKeyForConnection(conn);
+    const blockMap = this.blockedByIdentity.get(selfIdentityKey);
+    if (!blockMap) return { ok: false };
+
+    const targetIdentityKey = this.publicIdToIdentityKey.get(input.targetPresenceId);
+    if (targetIdentityKey && blockMap.has(targetIdentityKey)) {
+      const entry = blockMap.get(targetIdentityKey)!;
+      blockMap.delete(targetIdentityKey);
+      if (entry.blockedIp) {
+        this.inviteCooldowns.delete(`ip:${entry.blockedIp}->${selfIdentityKey}`);
+      }
+      if (blockMap.size === 0) this.blockedByIdentity.delete(selfIdentityKey);
+      return { ok: true, unblockedName: entry.name };
+    }
+
+    for (const [senderKey, entry] of blockMap.entries()) {
+      if (entry.presenceId === input.targetPresenceId) {
+        blockMap.delete(senderKey);
+        if (entry.blockedIp) {
+          this.inviteCooldowns.delete(`ip:${entry.blockedIp}->${selfIdentityKey}`);
+        }
+        if (blockMap.size === 0) this.blockedByIdentity.delete(selfIdentityKey);
+        return { ok: true, unblockedName: entry.name };
+      }
+    }
+    return { ok: false };
+  }
+
+  revokeInvitesForRoom(roomId: string): RevokedInviteNotice[] {
+    const revoked: RevokedInviteNotice[] = [];
+    for (const [id, inv] of this.pendingInvites.entries()) {
+      if (inv.roomId === roomId) {
+        this.pendingInvites.delete(id);
+        revoked.push({
+          invite: inv,
+          targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
+      }
+    }
+    return revoked;
+  }
+
+  revokeInvitesBySocket(socketId: string): RevokedInviteNotice[] {
+    const revoked: RevokedInviteNotice[] = [];
+    for (const [id, inv] of this.pendingInvites.entries()) {
+      if (inv.fromSocketId === socketId) {
+        this.pendingInvites.delete(id);
+        revoked.push({
+          invite: inv,
+          targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
+      }
+    }
+    return revoked;
+  }
+
+  sweepExpired(now = Date.now()): RevokedInviteNotice[] {
+    const expired: RevokedInviteNotice[] = [];
     for (const [id, inv] of this.pendingInvites.entries()) {
       if (now >= inv.expiresAt) {
         this.pendingInvites.delete(id);
+        expired.push({
+          invite: inv,
+          targetSocketIds: this.socketsForIdentityKey(inv.toIdentityKey),
+          inviterSocketIds: this.socketsForIdentityKey(inv.fromIdentityKey),
+        });
       }
     }
-    for (const [key, sentAt] of this.inviteCooldowns.entries()) {
-      if (now - sentAt >= INVITE_COOLDOWN_MS) {
+    for (const [key, until] of this.inviteCooldowns.entries()) {
+      if (now >= until) {
         this.inviteCooldowns.delete(key);
       }
     }
+    for (const [key, rec] of this.declineCounts.entries()) {
+      if (now - rec.updatedAt >= DECLINE_DECAY_MS) {
+        this.declineCounts.delete(key);
+      }
+    }
+    return expired;
   }
 
-  private presenceIdForConnection(conn: PresenceConnection): string {
+  private listVisibleEntries(rooms: Record<string, GameState>): InternalVisibleEntry[] {
+    const grouped = new Map<
+      string,
+      { view: InternalVisibleEntry; priority: number }
+    >();
+
+    for (const conn of this.connections.values()) {
+      if (!this.isConnectionVisible(conn)) continue;
+      const identityKey = this.identityKeyForConnection(conn);
+      const presenceId = this.publicPresenceIdForIdentityKey(identityKey);
+      const identity = this.resolveIdentity(conn);
+      if (!identity) continue;
+
+      const roomState = this.resolveSocketRoomStatus(
+        conn.socketId,
+        conn.accountId,
+        rooms
+      );
+      const priority = STATUS_PRIORITY[roomState.status];
+      const existing = grouped.get(identityKey);
+      if (!existing || priority > existing.priority) {
+        grouped.set(identityKey, {
+          priority,
+          view: {
+            presenceId,
+            identityKey,
+            name: identity.name,
+            isGuest: identity.isGuest,
+            status: roomState.status,
+            ...(roomState.roomId ? { roomId: roomState.roomId } : {}),
+            equippedTag: identity.equippedTag,
+          },
+        });
+      }
+    }
+
+    return [...grouped.values()]
+      .map((entry) => entry.view)
+      .sort((a, b) => {
+        const sDiff = LIST_SORT_ORDER[a.status] - LIST_SORT_ORDER[b.status];
+        if (sDiff !== 0) return sDiff;
+        if (a.isGuest !== b.isGuest) return a.isGuest ? 1 : -1;
+        return a.name.localeCompare(b.name, "zh-CN");
+      });
+  }
+
+  private identityKeyForConnection(conn: PresenceConnection): string {
     return conn.accountId ? `acc:${conn.accountId}` : `guest:${conn.socketId}`;
+  }
+
+  private publicPresenceIdForIdentityKey(identityKey: string): string {
+    const digest = createHmac("sha256", this.idSecret)
+      .update(identityKey)
+      .digest("base64url")
+      .slice(0, 16);
+    const pid = `p_${digest}`;
+    this.publicIdToIdentityKey.set(pid, identityKey);
+    return pid;
+  }
+
+  private effectiveCooldownUntil(
+    fromIdentityKey: string,
+    fromGuestIp: string | undefined,
+    toIdentityKey: string,
+    now: number
+  ): number {
+    const direct = this.inviteCooldowns.get(`${fromIdentityKey}->${toIdentityKey}`) ?? 0;
+    const ipLevel = fromGuestIp
+      ? (this.inviteCooldowns.get(`ip:${fromGuestIp}->${toIdentityKey}`) ?? 0)
+      : 0;
+    const maxUntil = Math.max(direct, ipLevel);
+    return maxUntil > now ? maxUntil : 0;
+  }
+
+  private isBlockedBy(targetIdentityKey: string, senderIdentityKey: string): boolean {
+    const blockMap = this.blockedByIdentity.get(targetIdentityKey);
+    return Boolean(blockMap?.has(senderIdentityKey));
+  }
+
+  private countPendingForRecipient(toIdentityKey: string, now: number): number {
+    let count = 0;
+    for (const inv of this.pendingInvites.values()) {
+      if (now < inv.expiresAt && inv.toIdentityKey === toIdentityKey) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private snapshotKey(conn: PresenceConnection): string {
     const visible = this.isConnectionVisible(conn);
     const identity = this.resolveIdentity(conn);
     return JSON.stringify({
-      id: this.presenceIdForConnection(conn),
+      id: this.identityKeyForConnection(conn),
       visible,
       name: identity?.name ?? "",
       tag: identity?.equippedTag?.id ?? "",
@@ -476,24 +1158,29 @@ export class OnlinePresenceStore {
     if (conn.accountId) {
       const acc = this.lookupAccount(conn.accountId);
       if (!acc) return null;
+      const rawName = acc.nickname || acc.username;
+      const check = validateNickname(rawName);
+      if (!check.ok) return null;
       return {
-        name: acc.nickname || acc.username,
+        name: check.nickname,
         isGuest: false,
         equippedTag: acc.equippedTag ?? null,
       };
     }
     if (!conn.guestName) return null;
+    const check = validateNickname(conn.guestName);
+    if (!check.ok) return null;
     return {
-      name: conn.guestName,
+      name: check.nickname,
       isGuest: true,
       equippedTag: null,
     };
   }
 
-  private socketsForPresence(presenceId: string): string[] {
+  private socketsForIdentityKey(identityKey: string): string[] {
     const out: string[] = [];
     for (const conn of this.connections.values()) {
-      if (this.presenceIdForConnection(conn) === presenceId) {
+      if (this.identityKeyForConnection(conn) === identityKey) {
         out.push(conn.socketId);
       }
     }

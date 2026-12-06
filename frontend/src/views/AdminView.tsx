@@ -33,6 +33,8 @@ import { visibleTransactionsForViewer } from "../utils/transactionVisibility";
 import { AdminSectionPerspectiveSelect } from "../components/admin/AdminSectionPerspectiveSelect";
 import { AdminProjectAdjustPanel } from "../components/admin/AdminProjectAdjustPanel";
 import GameRoom from "../GameRoom";
+
+const PERSONA_PDF_EXPORT_ENABLED: boolean = false;
 import { BuffDescText } from "../utils/buffDescEmphasis";
 import { AutoHostCountdown } from "../components/AutoHostCountdown";
 import { AdminAiObserverPanel } from "../components/admin/AdminAiObserverPanel";
@@ -380,7 +382,8 @@ export const AdminView: React.FC<Props> = ({
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-  const reportsAvailable = game.phase === "GAME_OVER" && reportPlayers.length > 0;
+  const reportsAvailable =
+    PERSONA_PDF_EXPORT_ENABLED && game.phase === "GAME_OVER" && reportPlayers.length > 0;
 
   const handlePdfCaptureComplete = useCallback((result: GeneratePdfResult) => {
     setPdfJob(null);
@@ -1567,7 +1570,7 @@ export const AdminView: React.FC<Props> = ({
             </div>
           </div>
         )}
-        {game.phase === "GAME_OVER" && reportPlayers.length === 0 && (
+        {PERSONA_PDF_EXPORT_ENABLED && game.phase === "GAME_OVER" && reportPlayers.length === 0 && (
           <div
             style={{
               background: "rgba(255,255,255,0.03)",
@@ -2089,9 +2092,21 @@ export const AdminView: React.FC<Props> = ({
                                 fontWeight: 700,
                                 color: p.socialRank === "A" ? "#d4af37" : "var(--color-text-secondary)",
                               }}
-                              title={p.socialRankReason || "终局后由系统按群聊/私信自动评定"}
+                              title={
+                                (() => {
+                                  const sb = p.analysisResult?.socialBreakdown;
+                                  const detail = sb
+                                    ? `综合 ${sb.totalScore}分（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}，联结 ${sb.uniquePartners} 人）`
+                                    : "";
+                                  const base = p.socialRankReason || "终局后由系统融合群聊/私信与协作自动评定";
+                                  return detail ? `${detail} · ${base}` : base;
+                                })()
+                              }
                             >
                               {p.socialRank || "待评"}
+                              {p.analysisResult?.socialBreakdown != null
+                                ? ` (${p.analysisResult.socialBreakdown.totalScore})`
+                                : ""}
                             </span>
                           ) : (
                             <select
@@ -2107,11 +2122,20 @@ export const AdminView: React.FC<Props> = ({
                               }}
                               value={p.socialRank || ""}
                               title={
-                                p.socialRankSource === "auto"
-                                  ? `系统按群聊/私信自动评定${p.socialRankReason ? `：${p.socialRankReason}` : ""}`
-                                  : p.socialRankSource === "admin"
-                                    ? "管理员手动评定"
-                                    : "待评定"
+                                (() => {
+                                  const sb = p.analysisResult?.socialBreakdown;
+                                  const detail = sb
+                                    ? `综合 ${sb.totalScore}分（互动 ${sb.objectiveScore}${sb.chatScore != null ? ` / 聊天 ${sb.chatScore}` : ""}，联结 ${sb.uniquePartners} 人）`
+                                    : "";
+                                  if (p.socialRankSource === "auto") {
+                                    const reason = p.socialRankReason ? `：${p.socialRankReason}` : "";
+                                    return `${detail ? `${detail} · ` : ""}系统自动评定${reason}`;
+                                  }
+                                  if (p.socialRankSource === "admin") {
+                                    return `${detail ? `${detail} · ` : ""}管理员手动评定`;
+                                  }
+                                  return "待评定";
+                                })()
                               }
                               onChange={(e) => handleSocialRate(p.id, e.target.value)}
                             >
@@ -2664,9 +2688,11 @@ export const AdminView: React.FC<Props> = ({
         </div>
       )}
 
-      <Suspense fallback={null}>
-        <AdminPlayerPdfCapture job={pdfJob} onComplete={handlePdfCaptureComplete} />
-      </Suspense>
+      {PERSONA_PDF_EXPORT_ENABLED && (
+        <Suspense fallback={null}>
+          <AdminPlayerPdfCapture job={pdfJob} onComplete={handlePdfCaptureComplete} />
+        </Suspense>
+      )}
     </div>
   );
 };

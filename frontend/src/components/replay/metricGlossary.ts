@@ -50,7 +50,7 @@ export const METRIC_GLOSSARY: Record<string, MetricGlossaryEntry> = {
   },
   socialRank: {
     term: "社交评级 (A–E)",
-    explanation: "大白话：根据玩家这局自己发的群聊、私聊和转账留言自动/人工评出的社交表现：A 主动合作共赢，B 良好沟通，C 普通中性，D 爱施压操纵，E 恶意欺骗或攻击。",
+    explanation: "大白话：融合群聊、自建小群、私信、转账协作与言行一致度自动/人工评出的社交表现：A 核心协作枢纽，B 良好沟通协作，C 普通中性（零发言不送分），D 爱施压操纵，E 恶意欺骗或攻击。",
   },
   outDegree: {
     term: "出度 (主动联系人数)",

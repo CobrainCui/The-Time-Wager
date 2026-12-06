@@ -25,6 +25,7 @@ import {
   type IncomingRoomInvite,
 } from "./components/RoomInviteToast";
 import { loadGuestOnlineVisible } from "./components/OnlinePlayersPanel";
+import { isAiPlayer } from "./utils/isAiPlayer";
 
 function tryRejoinFromSession() {
   const session = loadGameSession();
@@ -70,12 +71,18 @@ function App() {
     roomId: string;
     playerName: string;
   } | null>(null);
-  const [incomingInvite, setIncomingInvite] = useState<IncomingRoomInvite | null>(null);
+  const [incomingInvites, setIncomingInvites] = useState<IncomingRoomInvite[]>([]);
   const [inviteAcceptBusy, setInviteAcceptBusy] = useState(false);
+  const [pendingAcceptConfirm, setPendingAcceptConfirm] = useState<{
+    invite: IncomingRoomInvite;
+    title: string;
+    message: string;
+  } | null>(null);
 
   const gameRef = useRef<GameState | null>(null);
   const myPlayerIdRef = useRef<string>("");
   const inviteAcceptBusyRef = useRef(false);
+  const inviteAcceptTimerRef = useRef<number | null>(null);
   const accountNickRef = useRef("");
 
   useEffect(() => {
@@ -96,11 +103,17 @@ function App() {
       tryRejoinFromSession();
     };
 
+    const clearInviteBusy = () => {
+      if (inviteAcceptTimerRef.current != null) {
+        window.clearTimeout(inviteAcceptTimerRef.current);
+        inviteAcceptTimerRef.current = null;
+      }
+      setInviteAcceptBusy(false);
+    };
     const onGameUpdate = (newGame: GameState) => setGame(newGame);
     const onPlayerJoined = ({ playerId, reconnectToken }: { playerId: string; reconnectToken?: string }) => {
       setDeviceClaimWait(null);
-      setInviteAcceptBusy(false);
-      setIncomingInvite(null);
+      clearInviteBusy();
       setMyPlayerId(playerId);
       markGameSessionSuspended(false);
       if (reconnectToken) saveReconnectToken(reconnectToken);
@@ -147,6 +160,7 @@ function App() {
     };
     const onError = (msg: string) => {
       // 用页内提示代替阻塞式 alert：玩家在读规则/拖动分配时不会被打断
+      clearInviteBusy();
       setPlayerNotify({ seq: Date.now(), text: String(msg || "操作失败，请重试") });
     };
     const onPlayerKicked = ({ message }: { message?: string }) => {
@@ -181,36 +195,58 @@ function App() {
       const curGame = gameRef.current;
       if (curGame && curGame.phase !== "ROOM_WAITING") return;
       if (!payload?.inviteId || !payload?.roomId) return;
-      setIncomingInvite(payload);
-    };
-    const onRoomInviteAccepted = ({ roomId }: { roomId?: string }) => {
-      if (!roomId) {
-        setInviteAcceptBusy(false);
-        return;
-      }
-      const curGame = gameRef.current;
-      const curMe = curGame?.players.find((p) => p.id === myPlayerIdRef.current);
-      const resolvedName =
-        curMe?.name ||
-        accountNickRef.current ||
-        loadCachedPlayerNickname() ||
-        `玩家${Math.floor(1000 + Math.random() * 9000)}`;
-      saveGameSession(roomId, resolvedName);
-      const session = loadGameSession();
-      socket.emit("joinGame", {
-        roomId,
-        name: resolvedName,
-        reconnectToken: session?.roomId === roomId ? session.reconnectToken : undefined,
-        playerAuthToken: getPlayerAuthToken() ?? undefined,
+      setIncomingInvites((prev) => {
+        const filtered = prev.filter((item) => item.inviteId !== payload.inviteId);
+        return [...filtered, payload].slice(-3);
       });
     };
-    const onRoomInviteError = (payload: { message?: string; targetPresenceId?: string }) => {
+    const onRoomInviteCancelled = (payload: { inviteId?: string; reason?: string }) => {
+      const id = payload?.inviteId;
+      if (!id) return;
+      setIncomingInvites((prev) => prev.filter((item) => item.inviteId !== id));
+      setPendingAcceptConfirm((cur) => (cur?.invite.inviteId === id ? null : cur));
       if (inviteAcceptBusyRef.current) {
-        setInviteAcceptBusy(false);
-        setIncomingInvite(null);
-        if (payload?.message) {
-          setPlayerNotify({ seq: Date.now(), text: payload.message });
-        }
+        clearInviteBusy();
+      }
+    };
+    const onRoomInviteAccepted = ({
+      roomId,
+      playerName,
+    }: {
+      roomId?: string;
+      playerName?: string;
+    }) => {
+      clearInviteBusy();
+      if (!roomId) return;
+      const curGame = gameRef.current;
+      const curMe = curGame?.players.find((p) => p.id === myPlayerIdRef.current);
+      const token = getPlayerAuthToken();
+      const resolvedName =
+        playerName ||
+        curMe?.name ||
+        (token ? accountNickRef.current : "") ||
+        loadCachedPlayerNickname() ||
+        "玩家";
+      saveGameSession(roomId, resolvedName);
+      setIncomingInvites((prev) => prev.filter((item) => item.roomId !== roomId));
+      setPendingAcceptConfirm(null);
+    };
+    const onRoomInviteError = (payload: {
+      message?: string;
+      targetPresenceId?: string;
+      inviteId?: string;
+      dismiss?: boolean;
+    }) => {
+      const wasAccepting = inviteAcceptBusyRef.current;
+      clearInviteBusy();
+      if (payload?.dismiss && payload?.inviteId) {
+        setIncomingInvites((prev) => prev.filter((item) => item.inviteId !== payload.inviteId));
+        setPendingAcceptConfirm((cur) =>
+          cur?.invite.inviteId === payload.inviteId ? null : cur
+        );
+      }
+      if (wasAccepting && payload?.message) {
+        setPlayerNotify({ seq: Date.now(), text: payload.message });
       }
     };
 
@@ -252,6 +288,7 @@ function App() {
     socket.on("syncPersonaImages", onSyncPersonaImages);
     socket.on("syncTagImages", onSyncTagImages);
     socket.on("roomInviteReceived", onRoomInviteReceived);
+    socket.on("roomInviteCancelled", onRoomInviteCancelled);
     socket.on("roomInviteAccepted", onRoomInviteAccepted);
     socket.on("roomInviteError", onRoomInviteError);
 
@@ -279,7 +316,12 @@ function App() {
       socket.off("syncBuffImages", onSyncBuffImages);
       socket.off("syncPersonaImages", onSyncPersonaImages);
       socket.off("syncTagImages", onSyncTagImages);
+      if (inviteAcceptTimerRef.current != null) {
+        window.clearTimeout(inviteAcceptTimerRef.current);
+        inviteAcceptTimerRef.current = null;
+      }
       socket.off("roomInviteReceived", onRoomInviteReceived);
+      socket.off("roomInviteCancelled", onRoomInviteCancelled);
       socket.off("roomInviteAccepted", onRoomInviteAccepted);
       socket.off("roomInviteError", onRoomInviteError);
     };
@@ -313,18 +355,79 @@ function App() {
     });
   };
 
-  const handleAcceptInvite = useCallback((invite: IncomingRoomInvite) => {
+  const submitAcceptInvite = useCallback((invite: IncomingRoomInvite) => {
+    setPendingAcceptConfirm(null);
     setInviteAcceptBusy(true);
-    socket.emit("respondRoomInvite", { inviteId: invite.inviteId, accept: true });
+    if (inviteAcceptTimerRef.current != null) {
+      window.clearTimeout(inviteAcceptTimerRef.current);
+    }
+    inviteAcceptTimerRef.current = window.setTimeout(() => {
+      setInviteAcceptBusy(false);
+      inviteAcceptTimerRef.current = null;
+    }, 10000);
+    const token = getPlayerAuthToken();
+    socket.emit("respondRoomInvite", {
+      inviteId: invite.inviteId,
+      accept: true,
+      desiredName:
+        (token ? accountNickRef.current : "") || loadCachedPlayerNickname() || undefined,
+      playerAuthToken: token ?? undefined,
+    });
   }, []);
+
+  const handleAcceptInvite = useCallback(
+    (invite: IncomingRoomInvite) => {
+      const curGame = gameRef.current;
+      if (curGame && curGame.phase === "ROOM_WAITING") {
+        const otherHumans = curGame.players.filter(
+          (p) => !isAiPlayer(p) && p.id !== myPlayerIdRef.current
+        );
+        if (curGame.roomOwnerId === myPlayerIdRef.current && otherHumans.length > 0) {
+          setPendingAcceptConfirm({
+            invite,
+            title: "确认离开当前房间？",
+            message: `你是当前房间（${curGame.roomId}）的房主，房内还有 ${otherHumans.length} 位玩家正在等你开局。接受邀请将退出当前房间并把房主移交他人。`,
+          });
+          return;
+        }
+      } else if (!curGame) {
+        const saved = loadGameSession();
+        if (saved?.suspended && saved.roomId !== invite.roomId) {
+          setPendingAcceptConfirm({
+            invite,
+            title: "替换暂存的对局入口？",
+            message: `你本机暂存了一局在房间 ${saved.roomId} 的对局。加入新房间会替换首页「继续上次对局」的快捷入口，确定继续吗？`,
+          });
+          return;
+        }
+      }
+      submitAcceptInvite(invite);
+    },
+    [submitAcceptInvite]
+  );
 
   const handleDeclineInvite = useCallback((invite: IncomingRoomInvite) => {
     socket.emit("respondRoomInvite", { inviteId: invite.inviteId, accept: false });
-    setIncomingInvite(null);
+    setIncomingInvites((prev) => prev.filter((item) => item.inviteId !== invite.inviteId));
+    setPendingAcceptConfirm((cur) => (cur?.invite.inviteId === invite.inviteId ? null : cur));
+  }, []);
+
+  const handleBlockSender = useCallback((invite: IncomingRoomInvite) => {
+    socket.emit("blockInviteSender", { inviteId: invite.inviteId });
+    setIncomingInvites((prev) =>
+      prev.filter(
+        (item) =>
+          item.inviteId !== invite.inviteId &&
+          (!invite.fromPresenceId || item.fromPresenceId !== invite.fromPresenceId)
+      )
+    );
+    setPendingAcceptConfirm((cur) => (cur?.invite.inviteId === invite.inviteId ? null : cur));
+    setPlayerNotify({ seq: Date.now(), text: "本次在线将不再接收 TA 的邀请" });
   }, []);
 
   const handleInviteExpired = useCallback((inviteId: string) => {
-    setIncomingInvite((cur) => (cur?.inviteId === inviteId ? null : cur));
+    setIncomingInvites((prev) => prev.filter((item) => item.inviteId !== inviteId));
+    setPendingAcceptConfirm((cur) => (cur?.invite.inviteId === inviteId ? null : cur));
   }, []);
 
   const me = game?.players.find((p) => p.id === myPlayerId);
@@ -344,12 +447,25 @@ function App() {
       variant="player"
     >
       <RoomInviteToast
-        invite={!game || game.phase === "ROOM_WAITING" ? incomingInvite : null}
+        invites={!game || game.phase === "ROOM_WAITING" ? incomingInvites : []}
+        currentRoomId={game?.roomId}
         tagImages={tagImages}
         acceptBusy={inviteAcceptBusy}
         onAccept={handleAcceptInvite}
         onDecline={handleDeclineInvite}
+        onBlockSender={handleBlockSender}
         onExpired={handleInviteExpired}
+      />
+      <ConfirmDialog
+        open={!!pendingAcceptConfirm}
+        title={pendingAcceptConfirm?.title ?? ""}
+        message={pendingAcceptConfirm?.message ?? ""}
+        confirmText="确认加入"
+        cancelText="先不去了"
+        onConfirm={() => {
+          if (pendingAcceptConfirm) submitAcceptInvite(pendingAcceptConfirm.invite);
+        }}
+        onCancel={() => setPendingAcceptConfirm(null)}
       />
       <ConfirmDialog
         open={!!systemNotice}

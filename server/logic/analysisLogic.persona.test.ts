@@ -14,6 +14,8 @@ import {
   PersonaDimensionScores,
 } from "./analysisLogic.js";
 import { FATE_SKETCH_CONFIG } from "./personaConfig.js";
+import { ruleInterventionWeightForCard } from "./personaMetrics.js";
+import { computeChatQualityScore } from "../ai/socialScore.js";
 import { ActiveProject, GameState, Player } from "../state/gameState.js";
 
 const FATE_SKETCH_PERSONA_NAMES = [
@@ -174,6 +176,20 @@ describe("classifyFateSketch (分层判定)", () => {
     );
   });
 
+  it("纯短线但无任何道具/博弈干预（ri=0）→ 不进炼金，按 ROI 归罗盘或诗人", () => {
+    assert.equal(
+      classifyFateSketch({
+        ...base,
+        longTermism: 20,
+        shortTermism: 60,
+        riskTaking: 10,
+        ruleIntervention: 0,
+        resourceConversion: 25,
+      }),
+      "罗盘精算师"
+    );
+  });
+
   it("低风险低干预高 ROI 且非植者级长期 → 罗盘精算师", () => {
     assert.equal(
       classifyFateSketch({
@@ -296,15 +312,255 @@ describe("computePersonaDimensions + analyzeGamePersona 合成场景", () => {
     assert.equal(p.analysisResult?.primaryPersona, "瞬刻炼金士");
   });
 
-  it("桥梁架构师：主持社交 A 档", () => {
+  it("桥梁架构师：管理员手动评 A 档实时覆盖", () => {
     const p = makePlayer("bridge", {
       socialRank: "A",
+      socialRankSource: "admin",
       investedShortEnergy: 50,
       totalEnergyConsumed: 100,
     });
     const game = makeGame(p, []);
     analyzeGamePersona(game);
     assert.equal(p.analysisResult?.primaryPersona, "桥梁架构师");
+  });
+
+  it("沉默零互动玩家：社交分归 0，不虚高 60", () => {
+    const p1 = makePlayer("silent", {
+      investedShortEnergy: 20,
+      investedLongEnergy: 20,
+      totalEnergyConsumed: 40,
+    });
+    const p2 = makePlayer("other");
+    const game = makeGame(p1, []);
+    game.players = [p1, p2];
+    analyzeGamePersona(game);
+    assert.equal(p1.analysisResult?.scores.socialConnection, 0);
+    assert.equal(p1.analysisResult?.socialBreakdown?.objectiveScore, 0);
+  });
+
+  it("单人大厅刷屏：不满足跨人联结，即使聊天分高也不能拿桥梁", () => {
+    const p1 = makePlayer("spammer", {
+      investedShortEnergy: 25,
+      investedLongEnergy: 25,
+      totalEnergyConsumed: 50,
+      socialChatEval: {
+        coordination: 95,
+        bridging: 90,
+        trustworthiness: 95,
+        manipulation: 0,
+        chatQualityScore: 93,
+        sampleCount: 10,
+        source: "llm",
+      },
+    });
+    const p2 = makePlayer("p2");
+    const p3 = makePlayer("p3");
+    const game = makeGame(p1, []);
+    game.players = [p1, p2, p3];
+    game.chatGroups = [
+      { id: "pub", kind: "public", name: "全场", memberIds: ["spammer", "p2", "p3"], createdAt: 1 },
+    ];
+    game.groupMessages = Array.from({ length: 12 }, (_, i) => ({
+      id: `m${i}`,
+      groupId: "pub",
+      fromId: "spammer",
+      fromName: "spammer",
+      text: "大家加油不要投爆",
+      timestamp: 100 + i,
+    }));
+    analyzeGamePersona(game);
+    assert.equal(p1.analysisResult?.socialBreakdown?.bridgeEligible, false);
+    assert.notEqual(p1.analysisResult?.primaryPersona, "桥梁架构师");
+  });
+
+  it("真枢纽玩家（小群+私信+互惠转账+共投）可获桥梁，且 6 人局严格稀缺制最多 2 人", () => {
+    const mkHighChat = () => ({
+      coordination: 90,
+      bridging: 92,
+      trustworthiness: 90,
+      manipulation: 5,
+      chatQualityScore: 91,
+      sampleCount: 8,
+      source: "llm" as const,
+    });
+    const players = ["u1", "u2", "u3", "u4", "u5", "u6"].map((id) =>
+      makePlayer(id, {
+        investedShortEnergy: 30,
+        investedLongEnergy: 30,
+        totalEnergyConsumed: 60,
+        socialChatEval: mkHighChat(),
+      })
+    );
+    const game = makeGame(players[0]!, []);
+    game.players = players;
+    game.chatGroups = [
+      { id: "pub", kind: "public", name: "全场", memberIds: players.map((p) => p.id), createdAt: 1 },
+      { id: "cg1", kind: "custom", name: "核心小群", memberIds: ["u1", "u2", "u3", "u4"], createdById: "u1", createdAt: 2 },
+      { id: "cg2", kind: "custom", name: "跨组协调群", memberIds: ["u1", "u3", "u5"], createdById: "u1", createdAt: 3 },
+      { id: "cg3", kind: "custom", name: "备用群", memberIds: ["u2", "u3", "u5"], createdById: "u2", createdAt: 4 },
+    ];
+    game.groupMessages = [
+      { id: "g1", groupId: "pub", fromId: "u1", fromName: "u1", text: "我来协调各组进度", timestamp: 10 },
+      { id: "g2", groupId: "cg1", fromId: "u1", fromName: "u1", text: "我们一起投气候项目", timestamp: 11 },
+      { id: "g3", groupId: "cg1", fromId: "u2", fromName: "u2", text: "收到我跟投", timestamp: 12 },
+      { id: "g4", groupId: "cg1", fromId: "u3", fromName: "u3", text: "我也跟投", timestamp: 13 },
+      { id: "g5", groupId: "cg1", fromId: "u4", fromName: "u4", text: "好", timestamp: 14 },
+      { id: "g6", groupId: "cg2", fromId: "u1", fromName: "u1", text: "u5也一起对齐", timestamp: 15 },
+      { id: "g7", groupId: "cg2", fromId: "u5", fromName: "u5", text: "好的", timestamp: 16 },
+      { id: "g8", groupId: "cg3", fromId: "u2", fromName: "u2", text: "这边也配合一下", timestamp: 17 },
+      { id: "g9", groupId: "cg3", fromId: "u3", fromName: "u3", text: "没问题", timestamp: 18 },
+    ];
+    game.transactions = [
+      { id: "t1", fromId: "u1", fromName: "u1", toId: "u2", toName: "u2", amount: 10, note: "补精力周转", status: "accepted", timestamp: 20 },
+      { id: "t2", fromId: "u2", fromName: "u2", toId: "u1", toName: "u1", amount: 8, note: "回转合作", status: "accepted", timestamp: 21 },
+      { id: "t3", fromId: "u1", fromName: "u1", toId: "u3", toName: "u3", amount: 0, note: "私聊对齐下轮", status: "accepted", timestamp: 22 },
+      { id: "t4", fromId: "u3", fromName: "u3", toId: "u1", toName: "u1", amount: 0, note: "收到同步", status: "accepted", timestamp: 23 },
+      { id: "t5", fromId: "u2", fromName: "u2", toId: "u3", toName: "u3", amount: 5, note: "配合", status: "accepted", timestamp: 24 },
+      { id: "t6", fromId: "u3", fromName: "u3", toId: "u2", toName: "u2", amount: 5, note: "回馈", status: "accepted", timestamp: 25 },
+      { id: "t7", fromId: "u3", fromName: "u3", toId: "u4", toName: "u4", amount: 5, note: "拉一把", status: "accepted", timestamp: 26 },
+      { id: "t8", fromId: "u4", fromName: "u4", toId: "u3", toName: "u3", amount: 5, note: "谢", status: "accepted", timestamp: 27 },
+    ];
+    game.sessionTelemetry = {
+      events: [],
+      settlementHistory: [
+        {
+          round: 1,
+          currentEra: 1,
+          roundInEra: 1,
+          results: [
+            {
+              projectId: 101,
+              name: "长期气候",
+              type: "long",
+              maxEnergy: 90,
+              totalInvested: 30,
+              isExploded: false,
+              isCompleted: false,
+              playerInvestments: { u1: 10, u2: 10, u3: 10, u4: 5 },
+              playerGains: {},
+            },
+          ],
+        },
+        {
+          round: 2,
+          currentEra: 1,
+          roundInEra: 2,
+          results: [
+            {
+              projectId: 101,
+              name: "长期气候",
+              type: "long",
+              maxEnergy: 90,
+              totalInvested: 60,
+              isExploded: false,
+              isCompleted: false,
+              playerInvestments: { u1: 10, u2: 10, u3: 10, u4: 5 },
+              playerGains: {},
+            },
+          ],
+        },
+      ],
+    };
+
+    analyzeGamePersona(game);
+    const bridges = players.filter((p) => p.analysisResult?.primaryPersona === "桥梁架构师");
+    assert.ok(bridges.length >= 1 && bridges.length <= 2, `期望 1~2 名桥梁，实际 ${bridges.length}`);
+    assert.equal(players[0]!.analysisResult?.primaryPersona, "桥梁架构师");
+  });
+
+  it("施压与言行不一：降低社交分并小幅反哺规则干预", () => {
+    const p = makePlayer("manipulator", {
+      investedShortEnergy: 50,
+      totalEnergyConsumed: 100,
+      usedCards: ["buff_lighter"],
+      speechInconsistencyCount: 3,
+      socialChatEval: {
+        coordination: 40,
+        bridging: 35,
+        trustworthiness: 25,
+        manipulation: 80,
+        chatQualityScore: 15,
+        sampleCount: 6,
+        source: "llm",
+      },
+    });
+    const other = makePlayer("other");
+    const game = makeGame(p, []);
+    game.players = [p, other];
+    game.transactions = [
+      { id: "t1", fromId: "manipulator", fromName: "m", toId: "other", toName: "o", amount: 0, note: "别投这个听我的", status: "accepted", timestamp: 1 },
+    ];
+    analyzeGamePersona(game);
+    assert.ok((p.analysisResult?.socialBreakdown?.chatManipulationBonus ?? 0) > 8);
+    assert.ok((p.analysisResult?.scores.ruleIntervention ?? 0) > 25);
+    assert.equal(p.analysisResult?.socialBreakdown?.bridgeEligible, false);
+  });
+
+  it("现行 8 张道具卡权重合理且给他人用劳逸结合加社交分（且双向人数<=独立人数）", () => {
+    assert.ok(ruleInterventionWeightForCard("buff_lighter") > ruleInterventionWeightForCard("buff_work_rest"));
+    assert.ok(ruleInterventionWeightForCard("buff_force_buy") > ruleInterventionWeightForCard("buff_insurance"));
+    const helper = makePlayer("helper", {
+      investedShortEnergy: 30,
+      investedLongEnergy: 30,
+      totalEnergyConsumed: 60,
+      usedCards: ["buff_work_rest"],
+      activeBuffs: [{ cardId: "buff_work_rest", targetPlayerId: "mate" }],
+    });
+    const mate = makePlayer("mate", { investedShortEnergy: 30, totalEnergyConsumed: 30 });
+    const game = makeGame(helper, []);
+    game.players = [helper, mate];
+    game.transactions = [
+      { id: "t1", fromId: "mate", fromName: "mate", toId: "helper", toName: "helper", amount: 0, note: "谢啦", status: "accepted", timestamp: 10 },
+    ];
+    game.sessionTelemetry = {
+      events: [
+        { id: "e1", type: "buff_used", timestamp: 11, playerId: "helper", payload: { cardId: "buff_work_rest", targetPlayerId: "mate" } },
+      ],
+      settlementHistory: [
+        {
+          round: 1,
+          currentEra: 1,
+          roundInEra: 1,
+          results: [
+            {
+              projectId: 1,
+              name: "短期A",
+              type: "short",
+              maxEnergy: 50,
+              totalInvested: 20,
+              isExploded: false,
+              isCompleted: false,
+              playerInvestments: { helper: 10, mate: 10 },
+              playerGains: {},
+            },
+          ],
+        },
+      ],
+    };
+    analyzeGamePersona(game);
+    const sb = helper.analysisResult?.socialBreakdown;
+    assert.ok(sb && sb.supportBuffsToOthers >= 1);
+    assert.ok(sb && sb.objectiveScore > 0);
+    assert.ok(sb && sb.reciprocalPartners <= sb.uniquePartners);
+  });
+
+  it("聊天质量评分：高协商/牵线/可信得高分，高施压与言行不一明显扣分", () => {
+    const good = computeChatQualityScore({
+      coordination: 90,
+      bridging: 88,
+      trustworthiness: 92,
+      manipulation: 10,
+      inconsistencyCount: 0,
+    });
+    const shady = computeChatQualityScore({
+      coordination: 70,
+      bridging: 65,
+      trustworthiness: 40,
+      manipulation: 85,
+      inconsistencyCount: 3,
+    });
+    assert.ok(good >= 85);
+    assert.ok(shady < good - 35);
   });
 
   it("随机诗人：各维中庸", () => {
@@ -369,6 +625,7 @@ describe("FATE_SKETCH_CONFIG 玩家简介", () => {
   it("analyzeGamePersona 的 primaryPersonaDesc 与配置一致", () => {
     const p = makePlayer("bridge", {
       socialRank: "A",
+      socialRankSource: "admin",
       investedShortEnergy: 50,
       totalEnergyConsumed: 100,
     });

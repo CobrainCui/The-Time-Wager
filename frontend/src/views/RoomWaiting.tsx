@@ -58,6 +58,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
   const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [account, setAccount] = useState<PlayerAccount | null>(null);
+  const [invitableCount, setInvitableCount] = useState(0);
 
   useEffect(() => {
     if (embed) return;
@@ -69,8 +70,22 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       .catch(() => {
         /* ignore */
       });
+    const onOnlineList = (payload: { invitableCount?: number }) => {
+      if (typeof payload?.invitableCount === "number") {
+        setInvitableCount(payload.invitableCount);
+      }
+    };
+    const onReconnect = () => {
+      socket.emit("requestOnlinePlayers");
+    };
+    socket.on("connect", onReconnect);
+    socket.on("onlinePlayersUpdate", onOnlineList);
+    socket.emit("requestOnlinePlayers");
     return () => {
       cancelled = true;
+      socket.off("connect", onReconnect);
+      socket.off("onlinePlayersUpdate", onOnlineList);
+      socket.emit("unsubscribeOnlinePlayers");
     };
   }, [embed]);
 
@@ -109,10 +124,18 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     targetSeats?: number;
     aiDifficulty?: string;
     fillAi?: boolean;
+    ownerOnlyInvite?: boolean;
   }) => {
     setError(null);
     socket.emit("playerUpdateRoom", patch);
   };
+
+  const inviteBlockedReason =
+    game.ownerOnlyInvite && !isOwner
+      ? "房主已开启「仅房主可邀请」，你仍可在此开关自己的公开在线状态"
+      : humanSeats >= MAX_SEATS
+        ? "房间真人已满 6 人"
+        : null;
 
   const startGame = () => {
     setError(null);
@@ -168,7 +191,11 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                   className="btn btn-secondary btn-sm waiting-online-invite-btn"
                   onClick={() => setInviteModalOpen(true)}
                 >
-                  👥 邀请在线
+                  {game.ownerOnlyInvite && !isOwner
+                    ? "👥 在线列表"
+                    : invitableCount > 0
+                      ? `👥 邀请在线 · ${invitableCount}人可邀`
+                      : "👥 邀请在线"}
                 </button>
               )}
             </div>
@@ -334,6 +361,31 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
               </div>
             </div>
 
+            <div className="waiting-setting">
+              <div className="waiting-setting-label">
+                <strong>邀请权限</strong>
+                <em>默认全员可邀人凑局；开启限定后只有你能发邀请</em>
+              </div>
+              <div className="waiting-segments" role="group" aria-label="邀请权限">
+                <button
+                  type="button"
+                  className={!game.ownerOnlyInvite ? "is-active" : ""}
+                  onClick={() => updateRoom({ ownerOnlyInvite: false })}
+                  disabled={startingNow}
+                >
+                  全员可邀
+                </button>
+                <button
+                  type="button"
+                  className={game.ownerOnlyInvite ? "is-active" : ""}
+                  onClick={() => updateRoom({ ownerOnlyInvite: true })}
+                  disabled={startingNow}
+                >
+                  仅房主可邀
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
               className="btn btn-primary waiting-start"
@@ -406,8 +458,9 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
               account={account}
               guestName={me.name}
               tagImages={tagImages}
-              currentRoomId={game.roomId}
               mode="waiting"
+              keepSubscribed={!embed}
+              inviteDisabledReason={inviteBlockedReason}
               onAccountUpdated={(acc) => setAccount(acc)}
             />
           </div>

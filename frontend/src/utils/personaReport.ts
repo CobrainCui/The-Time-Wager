@@ -122,6 +122,7 @@ const FATE_SKETCH_SCORE_LABELS: Record<string, string> = {
   gardener: "时荫植者",
   trigger: "涌机触发者",
   alchemist: "瞬刻炼金士",
+  bridge: "桥梁架构师",
 };
 
 /** 除主类型外，得分最高的命运素描候选（成熟产品「你还像…」） */
@@ -133,12 +134,19 @@ export function secondaryFateSketches(
 ): { name: string; score: number }[] {
   const primary = result.primaryPersona;
   const entries = Object.entries(result.personaScores)
+    .filter(([, score]) => typeof score === "number")
     .map(([key, score]) => ({
+      key,
       name: FATE_SKETCH_SCORE_LABELS[key] ?? key,
-      score,
+      score: score as number,
     }))
-    .filter((e) => e.name !== primary && e.score >= minScore)
-    .sort((a, b) => b.score - a.score);
+    .filter((e) => {
+      if (e.name === primary) return false;
+      const threshold = e.key === "bridge" ? Math.max(minScore, 55) : minScore;
+      return e.score >= threshold;
+    })
+    .sort((a, b) => b.score - a.score)
+    .map(({ name, score }) => ({ name, score }));
   return entries.slice(0, limit);
 }
 

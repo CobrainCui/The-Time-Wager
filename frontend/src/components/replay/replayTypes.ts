@@ -31,8 +31,14 @@ export interface ReplayPlayerMetrics {
   provider: string;
   finalWealth: number;
   finalRank: number;
+  fatePersona?: string;
   socialRank: string | null;
   socialRankReason: string;
+  socialScore?: number | null;
+  socialObjectiveScore?: number | null;
+  socialChatScore?: number | null;
+  uniquePartners?: number;
+  reciprocalPartners?: number;
   tokensUsed: number;
   longEnergy: number;
   shortEnergy: number;

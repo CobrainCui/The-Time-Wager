@@ -24,7 +24,13 @@ import { buildLabSessionExport, buildLabSessionWorkbook } from "./lab/labExport.
 import { initLabStore } from "./lab/labStore.js";
 import { registerLabAdminRoutes } from "./lab/labRoutes.js";
 import { setLabRoomListNotifier } from "./lab/labRunner.js";
-import { broadcastAdminRoomList, broadcastOnlinePlayers } from "./network/socketHandlers.js";
+import {
+  broadcastAdminRoomList,
+  broadcastOnlinePlayers,
+  invalidateAccountPresence,
+  revokeRoomInvites,
+  sweepPresenceAndInvites,
+} from "./network/socketHandlers.js";
 import { isAllowedBuffImageId } from "./util/buffImageIds.js";
 import { isAllowedPersonaImageId } from "./config/personaImageSlugs.js";
 import { isAllowedTagImageId } from "./logic/tagCatalog.js";
@@ -849,6 +855,7 @@ app.post("/api/player/change-password", express.json({ limit: "8kb" }), playerAp
     res.status(result.status).json({ error: result.message });
     return;
   }
+  invalidateAccountPresence(io, account.id);
   res.json({ account: result.account, token: result.token });
 });
 
@@ -916,6 +923,7 @@ app.post("/api/admin/player-accounts/:accountId/reset-password", express.json({ 
     res.status(result.status).json({ error: result.message });
     return;
   }
+  invalidateAccountPresence(io, accountId);
   res.json({ ok: true, account: result.account });
 });
 
@@ -1180,9 +1188,11 @@ setInterval(() => {
       );
     }
   });
+  sweepPresenceAndInvites(io, now);
   if (now - lastRoomSweepAt < 60_000) return;
   lastRoomSweepAt = now;
   sweepRateLimits(60_000, now);
+  let removedAnyRoom = false;
   for (const [rid, game] of Object.entries(rooms)) {
     if (game.isLabExperiment) continue;
     // AI 不算「有人在线」；没有在线真人的房间按阶段 TTL 回收
@@ -1200,7 +1210,9 @@ setInterval(() => {
       game.gamePausedAt ?? 0
     );
     if (now - lastActive > ttl) {
+      revokeRoomInvites(io, rid, "room_dissolved");
       delete rooms[rid];
+      removedAnyRoom = true;
       forgetAiRoom(rid);
       resetAutoHostState(rid);
       investmentClockSyncAt.delete(rid);
@@ -1208,6 +1220,9 @@ setInterval(() => {
       pruneAutoHostRooms(new Set(Object.keys(rooms)));
       console.log(`[room] removed idle room ${rid} (phase=${game.phase})`);
     }
+  }
+  if (removedAnyRoom) {
+    broadcastOnlinePlayers(io);
   }
 }, 1000);
 

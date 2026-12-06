@@ -15,6 +15,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
 import {
   OnlinePlayersPanel,
+  loadGuestOnlineVisible,
   saveGuestOnlineVisible,
 } from "../components/OnlinePlayersPanel";
 import { fetchFeedback, type FeedbackSummary } from "../api/feedback";
@@ -23,6 +24,7 @@ import {
   clearPlayerAuthToken,
   fetchCurrentPlayer,
   getPlayerAuthToken,
+  setOnlineDiscoverable,
   type PlayerAccount,
 } from "../api/playerAuth";
 
@@ -132,9 +134,16 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [feedbackSummary, setFeedbackSummary] = useState<FeedbackSummary | null>(null);
   const [busyInviteTarget, setBusyInviteTarget] = useState<string | null>(null);
-  const pendingInviteTargetRef = useRef<string | null>(null);
+  const [guestDiscoverable, setGuestDiscoverable] = useState<boolean>(() => loadGuestOnlineVisible());
+  const [privacyQuickBusy, setPrivacyQuickBusy] = useState(false);
+  const busyInviteTargetRef = useRef<string | null>(null);
+  const inviteCreateTimerRef = useRef<number | null>(null);
   const nicknameInputRef = useRef<HTMLInputElement>(null);
   const { toast, showToast, clearToast } = useInlineToast(3800);
+
+  useEffect(() => {
+    busyInviteTargetRef.current = busyInviteTarget;
+  }, [busyInviteTarget]);
 
   const navigateTo = useCallback((nextView: LobbyView, replace = false) => {
     setError(null);
@@ -238,31 +247,54 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
 
   useEffect(() => {
     const clearBusy = () => {
+      if (inviteCreateTimerRef.current != null) {
+        window.clearTimeout(inviteCreateTimerRef.current);
+        inviteCreateTimerRef.current = null;
+      }
       setBusy(null);
       setBusyInviteTarget(null);
     };
     const onJoined = () => {
-      const target = pendingInviteTargetRef.current;
-      pendingInviteTargetRef.current = null;
-      setBusy(null);
-      setBusyInviteTarget(null);
-      if (target) {
-        socket.emit("sendRoomInvite", { targetPresenceId: target });
-      }
+      clearBusy();
     };
     const onError = (msg: string) => {
-      pendingInviteTargetRef.current = null;
+      clearBusy();
       setError(String(msg || "加入失败，请重试"));
+    };
+    const onInviteError = (payload: { message?: string; targetPresenceId?: string }) => {
+      const wasLobbyCreate = Boolean(busyInviteTargetRef.current);
+      clearBusy();
+      if (wasLobbyCreate && payload?.message) {
+        setError(payload.message);
+      }
+    };
+    const onOnlineList = (payload: { selfVisible?: boolean }) => {
+      if (typeof payload?.selfVisible !== "boolean") return;
+      if (!getPlayerAuthToken()) {
+        setGuestDiscoverable(payload.selfVisible);
+      } else {
+        setAccount((prev) =>
+          prev && prev.onlineDiscoverable !== payload.selfVisible
+            ? { ...prev, onlineDiscoverable: payload.selfVisible }
+            : prev
+        );
+      }
     };
     socket.on("playerJoined", onJoined);
     socket.on("deviceClaimPending", clearBusy);
-    socket.on("error", clearBusy);
     socket.on("error", onError);
+    socket.on("roomInviteError", onInviteError);
+    socket.on("onlinePlayersUpdate", onOnlineList);
     return () => {
+      if (inviteCreateTimerRef.current != null) {
+        window.clearTimeout(inviteCreateTimerRef.current);
+        inviteCreateTimerRef.current = null;
+      }
       socket.off("playerJoined", onJoined);
       socket.off("deviceClaimPending", clearBusy);
-      socket.off("error", clearBusy);
       socket.off("error", onError);
+      socket.off("roomInviteError", onInviteError);
+      socket.off("onlinePlayersUpdate", onOnlineList);
     };
   }, []);
 
@@ -292,7 +324,6 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
   /** 主操作：向服务端要一个未占用的房号，然后直接进房 */
   const startNewGame = () => {
     if (!cleanName) {
-      pendingInviteTargetRef.current = null;
       setBusyInviteTarget(null);
       setError("先填一个昵称，其他玩家会用它称呼你");
       return;
@@ -302,7 +333,6 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     const onCode = (payload: { roomId?: string }) => {
       socket.off("roomCode", onCode);
       if (!payload?.roomId) {
-        pendingInviteTargetRef.current = null;
         setBusy(null);
         setBusyInviteTarget(null);
         setError("创建房间失败，请重试");
@@ -317,7 +347,6 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
       socket.off("roomCode", onCode);
       setBusy((b) => {
         if (b === "create") {
-          pendingInviteTargetRef.current = null;
           setBusyInviteTarget(null);
           return null;
         }
@@ -333,9 +362,23 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
       return;
     }
     if (busy !== null) return;
-    pendingInviteTargetRef.current = targetPresenceId;
+    setError(null);
+    saveNickname(cleanName);
+    setBusy("create");
     setBusyInviteTarget(targetPresenceId);
-    startNewGame();
+    if (inviteCreateTimerRef.current != null) {
+      window.clearTimeout(inviteCreateTimerRef.current);
+    }
+    inviteCreateTimerRef.current = window.setTimeout(() => {
+      setBusy(null);
+      setBusyInviteTarget(null);
+      inviteCreateTimerRef.current = null;
+    }, 7000);
+    socket.emit("createRoomAndInvite", {
+      name: cleanName,
+      playerAuthToken: getPlayerAuthToken() ?? undefined,
+      targetPresenceId,
+    });
   };
 
   const joinExisting = () => {
@@ -384,9 +427,38 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     setLogoutConfirmOpen(false);
     clearPlayerAuthToken();
     saveGuestOnlineVisible(false);
+    setGuestDiscoverable(false);
     setAccount(null);
     socket.emit("presenceSync", { guestName: name.trim(), guestVisible: false });
     showToast("已退出登录，当前为游客模式", "info");
+  };
+
+  const isOnlineVisible = account
+    ? Boolean(account.onlineDiscoverable)
+    : guestDiscoverable && Boolean(cleanName);
+
+  const handleQuickHideOnline = async () => {
+    if (privacyQuickBusy) return;
+    if (account) {
+      setPrivacyQuickBusy(true);
+      try {
+        const updated = await setOnlineDiscoverable(false);
+        setAccount(updated);
+        socket.emit("presenceSync", {
+          playerAuthToken: getPlayerAuthToken() ?? undefined,
+        });
+        showToast("已切回隐身，不会再收到公开邀请", "info");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "切换隐身失败", "error");
+      } finally {
+        setPrivacyQuickBusy(false);
+      }
+      return;
+    }
+    saveGuestOnlineVisible(false);
+    setGuestDiscoverable(false);
+    socket.emit("presenceSync", { guestName: cleanName, guestVisible: false });
+    showToast("已切回隐身，不会再收到公开邀请", "info");
   };
 
   const unlockedCount = account
@@ -406,6 +478,18 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
 
   const renderTopAccountBar = () => (
     <div className="lobby-topbar-account">
+      {isOnlineVisible && (
+        <button
+          type="button"
+          className="lobby-online-pill"
+          disabled={privacyQuickBusy}
+          onClick={() => void handleQuickHideOnline()}
+          title="你当前处于「公开在线」状态，点击可一键切回隐身"
+        >
+          <span className="lobby-online-pill-dot" aria-hidden />
+          <span>公开在线</span>
+        </button>
+      )}
       {account ? (
         <>
           <button
@@ -463,6 +547,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
           }}
           onLoggedOut={() => {
             saveGuestOnlineVisible(false);
+            setGuestDiscoverable(false);
             setAccount(null);
             socket.emit("presenceSync", {
               guestName: name.trim(),
@@ -747,6 +832,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
         }}
         onLoggedOut={() => {
           saveGuestOnlineVisible(false);
+          setGuestDiscoverable(false);
           setAccount(null);
           socket.emit("presenceSync", {
             guestName: name.trim(),

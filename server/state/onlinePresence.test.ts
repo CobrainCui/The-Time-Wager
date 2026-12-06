@@ -5,8 +5,12 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { createInitialGame, type Player } from "./gameState.js";
 import {
+  DECLINE_COOLDOWN_1_MS,
+  DECLINE_COOLDOWN_2_MS,
   INVITE_COOLDOWN_MS,
   INVITE_TTL_MS,
+  MAX_PENDING_INVITES_PER_RECIPIENT,
+  MAX_PENDING_INVITES_PER_ROOM,
   OnlinePresenceStore,
 } from "./onlinePresence.js";
 import {
@@ -48,7 +52,7 @@ function makeHumanPlayer(overrides: Partial<Player> = {}): Player {
 }
 
 describe("onlinePresence", () => {
-  it("keeps both logged-in accounts and guests hidden by default and distinguishes them when enabled", () => {
+  it("keeps accounts/guests hidden by default, obfuscates IDs, omits roomId, and filters forbidden nicknames", () => {
     initPlayerAuthPersistence(tempStorePath());
     const reg = registerPlayerAccount({
       username: "Alice_P1",
@@ -58,16 +62,32 @@ describe("onlinePresence", () => {
     assert.equal(reg.ok, true);
     if (!reg.ok) return;
 
+    // Forbidden nickname is rejected for accounts and guests
+    const badAcc = registerPlayerAccount({
+      username: "BadUser1",
+      password: "password123",
+      nickname: "傻逼玩家",
+    });
+    assert.equal(badAcc.ok, false);
+
     const store = new OnlinePresenceStore();
-    store.syncConnection({ socketId: "s-acc", accountId: reg.account.id });
+    store.syncConnection({ socketId: "s-acc", accountId: reg.account.id, ip: "1.1.1.1" });
     store.syncConnection({
       socketId: "s-guest",
       guestName: "路人甲",
+      ip: "2.2.2.2",
     });
 
     assert.deepEqual(store.listVisiblePlayers({}), []);
 
-    // Guest cannot enable visibility without a nickname
+    const badGuest = store.syncConnection({
+      socketId: "s-bad-guest",
+      guestName: "傻逼",
+      guestVisible: true,
+      ip: "3.3.3.3",
+    });
+    assert.equal(badGuest.ok, false);
+
     const noNick = store.syncConnection({
       socketId: "s-guest-noname",
       guestName: "",
@@ -75,32 +95,46 @@ describe("onlinePresence", () => {
     });
     assert.equal(noNick.ok, false);
 
-    // Enable visibility for guest and account
     const guestOn = store.syncConnection({
       socketId: "s-guest",
       guestName: "路人甲",
       guestVisible: true,
+      ip: "2.2.2.2",
     });
     assert.equal(guestOn.ok, true);
     assert.equal(guestOn.selfVisible, true);
 
     setAccountOnlineDiscoverable(reg.account.id, true);
 
-    const visible = store.listVisiblePlayers({});
-    assert.equal(visible.length, 2);
-    // Logged-in account sorts ahead of guest within same status
-    assert.equal(visible[0].isGuest, false);
-    assert.equal(visible[0].name, "小爱");
-    assert.equal(visible[1].isGuest, true);
-    assert.equal(visible[1].name, "路人甲");
+    const roomSecret = createInitialGame("SECRET99", []);
+    roomSecret.players.push(
+      makeHumanPlayer({ id: "pa", name: "小爱", socketId: "s-acc", accountId: reg.account.id })
+    );
 
-    // Viewer excludes self
-    const forAcc = store.getSnapshotForSocket("s-acc", {});
-    assert.equal(forAcc.players.length, 1);
-    assert.equal(forAcc.players[0].name, "路人甲");
+    const visible = store.listVisiblePlayers({ SECRET99: roomSecret });
+    assert.equal(visible.length, 2);
+    // Idle players sort ahead of waiting players
+    assert.equal(visible[0].isGuest, true);
+    assert.equal(visible[0].name, "路人甲");
+    assert.equal(visible[0].status, "idle");
+    assert.equal(visible[1].isGuest, false);
+    assert.equal(visible[1].name, "小爱");
+    assert.equal(visible[1].status, "waiting");
+
+    // Privacy: presenceId must not leak raw accountId or socketId, and OnlinePlayerView must not contain roomId
+    assert.equal(visible[1].presenceId.includes(reg.account.id), false);
+    assert.equal(visible[0].presenceId.includes("s-guest"), false);
+    assert.equal("roomId" in visible[1], false);
+    assert.equal(visible[1].inMyRoom, false);
+
+    // Same-room viewer gets inMyRoom: true without exposing roomId
+    const sameRoomView = store.getSnapshotForSocket("s-guest", { SECRET99: roomSecret }, "SECRET99");
+    assert.equal(sameRoomView.players.length, 1);
+    assert.equal(sameRoomView.players[0].inMyRoom, true);
+    assert.equal("roomId" in sameRoomView.players[0], false);
   });
 
-  it("allows inviting idle and waiting players, blocks playing and same-room targets, and enforces cooldown/expiry", () => {
+  it("allows inviting idle and waiting players, enforces ownerOnlyInvite, cooldowns, IP anti-refresh, and expiry", () => {
     initPlayerAuthPersistence(tempStorePath());
     const regA = registerPlayerAccount({
       username: "Host_A",
@@ -125,19 +159,24 @@ describe("onlinePresence", () => {
     setAccountOnlineDiscoverable(regC.account.id, true);
 
     const store = new OnlinePresenceStore();
-    store.syncConnection({ socketId: "s-a", accountId: regA.account.id });
-    store.syncConnection({ socketId: "s-b", accountId: regB.account.id });
-    store.syncConnection({ socketId: "s-c", accountId: regC.account.id });
+    store.syncConnection({ socketId: "s-a", accountId: regA.account.id, ip: "10.0.0.1" });
+    store.syncConnection({ socketId: "s-b", accountId: regB.account.id, ip: "10.0.0.2" });
+    store.syncConnection({ socketId: "s-c", accountId: regC.account.id, ip: "10.0.0.3" });
     store.syncConnection({
       socketId: "s-g",
       guestName: "空闲游客",
       guestVisible: true,
+      ip: "10.0.0.4",
     });
 
     const roomA = createInitialGame("ROOMA", []);
     roomA.players.push(
-      makeHumanPlayer({ id: "pa", name: "房主A", socketId: "s-a", accountId: regA.account.id })
+      makeHumanPlayer({ id: "pa", name: "房主A", socketId: "s-a", accountId: regA.account.id }),
+      makeHumanPlayer({ id: "pg2", name: "同房游客", socketId: "s-a2" })
     );
+    roomA.roomOwnerId = "pa";
+    store.syncConnection({ socketId: "s-a2", guestName: "同房游客", guestVisible: true, ip: "10.0.0.5" });
+
     const roomB = createInitialGame("ROOMB", []);
     roomB.players.push(
       makeHumanPlayer({ id: "pb", name: "等待B", socketId: "s-b", accountId: regB.account.id })
@@ -149,13 +188,51 @@ describe("onlinePresence", () => {
     roomC.phase = "INVESTMENT";
 
     const rooms = { ROOMA: roomA, ROOMB: roomB, ROOMC: roomC };
-    const snap = store.getSnapshotForSocket("s-a", rooms);
+    const snap = store.getSnapshotForSocket("s-a", rooms, "ROOMA");
     const byName = new Map(snap.players.map((p) => [p.name, p]));
     assert.equal(byName.get("空闲游客")?.status, "idle");
     assert.equal(byName.get("等待B")?.status, "waiting");
     assert.equal(byName.get("打牌C")?.status, "playing");
+    assert.equal(byName.get("同房游客")?.inMyRoom, true);
+    assert.equal(snap.invitableCount, 2); // 空闲游客 + 等待B
 
-    // Can invite idle guest
+    // ownerOnlyInvite blocks non-owner s-a2 when enabled
+    roomA.ownerOnlyInvite = true;
+    const nonOwnerInv = store.createRoomInvite({
+      fromSocketId: "s-a2",
+      fromRoomId: "ROOMA",
+      targetPresenceId: byName.get("空闲游客")!.presenceId,
+      rooms,
+      now: 1000,
+    });
+    assert.equal(nonOwnerInv.ok, false);
+    roomA.ownerOnlyInvite = false;
+
+    // Guest invite sets IP-level cooldown so refreshing to a new socket cannot bypass cooldown
+    const guestInv = store.createRoomInvite({
+      fromSocketId: "s-a2",
+      fromRoomId: "ROOMA",
+      targetPresenceId: byName.get("等待B")!.presenceId,
+      rooms,
+      now: 1000,
+    });
+    assert.equal(guestInv.ok, true);
+    if (guestInv.ok) {
+      store.cancelRoomInvite({ inviteId: guestInv.invite.inviteId, requesterSocketId: "s-a2", now: 1100 });
+    }
+    // Simulate guest refreshing page on same IP with a brand new socket
+    roomA.players[1].socketId = "s-a2-reloaded";
+    store.syncConnection({ socketId: "s-a2-reloaded", guestName: "同房游客", guestVisible: true, ip: "10.0.0.5" });
+    const guestRetry = store.createRoomInvite({
+      fromSocketId: "s-a2-reloaded",
+      fromRoomId: "ROOMA",
+      targetPresenceId: byName.get("等待B")!.presenceId,
+      rooms,
+      now: 2000,
+    });
+    assert.equal(guestRetry.ok, false);
+
+    // Owner invites idle guest
     const invIdle = store.createRoomInvite({
       fromSocketId: "s-a",
       fromRoomId: "ROOMA",
@@ -164,6 +241,10 @@ describe("onlinePresence", () => {
       now: 1000,
     });
     assert.equal(invIdle.ok, true);
+    if (invIdle.ok) {
+      assert.equal(invIdle.invite.humanCount, 2);
+      assert.equal(invIdle.invite.targetSeats, 6);
+    }
 
     // Cooldown blocks immediate re-invite
     const invCooldown = store.createRoomInvite({
@@ -174,17 +255,6 @@ describe("onlinePresence", () => {
       now: 1000 + INVITE_COOLDOWN_MS - 1000,
     });
     assert.equal(invCooldown.ok, false);
-
-    // Can invite waiting player in another room
-    const invWait = store.createRoomInvite({
-      fromSocketId: "s-a",
-      fromRoomId: "ROOMA",
-      targetPresenceId: byName.get("等待B")!.presenceId,
-      rooms,
-      now: 2000,
-    });
-    assert.equal(invWait.ok, true);
-    if (!invWait.ok) return;
 
     // Cannot invite playing player
     const invPlaying = store.createRoomInvite({
@@ -207,40 +277,223 @@ describe("onlinePresence", () => {
       });
       assert.equal(expired.ok, false);
     }
+  });
 
-    // Accepting waiting invite succeeds
-    const accepted = store.resolveRoomInvite({
-      inviteId: invWait.invite.inviteId,
-      responderSocketId: "s-b",
-      accept: true,
-      rooms,
-      now: 3000,
+  it("enforces escalating decline cooldowns, single-sender block/unblock, caps, and room/account revocation", () => {
+    initPlayerAuthPersistence(tempStorePath());
+    const regHost = registerPlayerAccount({
+      username: "Host_Escal",
+      password: "password123",
+      nickname: "主机",
     });
-    assert.equal(accepted.ok, true);
-    if (accepted.ok) {
-      assert.equal(accepted.accepted, true);
-      assert.equal(accepted.invite.roomId, "ROOMA");
+    const regTarget = registerPlayerAccount({
+      username: "Target_Escal",
+      password: "password123",
+      nickname: "目标",
+    });
+    assert.ok(regHost.ok && regTarget.ok);
+    if (!regHost.ok || !regTarget.ok) return;
+
+    setAccountOnlineDiscoverable(regHost.account.id, true);
+    setAccountOnlineDiscoverable(regTarget.account.id, true);
+
+    const store = new OnlinePresenceStore();
+    store.syncConnection({ socketId: "s-host", accountId: regHost.account.id, ip: "9.9.9.1" });
+    store.syncConnection({ socketId: "s-target", accountId: regTarget.account.id, ip: "9.9.9.2" });
+
+    const room = createInitialGame("ESCAL1", []);
+    room.players.push(
+      makeHumanPlayer({ id: "ph", name: "主机", socketId: "s-host", accountId: regHost.account.id })
+    );
+    const rooms = { ESCAL1: room };
+    const snap = store.getSnapshotForSocket("s-host", rooms);
+    const targetPid = snap.players[0].presenceId;
+
+    // 1st invite + explicit decline -> 2 min cooldown
+    const inv1 = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: 10_000,
+    });
+    assert.equal(inv1.ok, true);
+    if (!inv1.ok) return;
+
+    const dec1 = store.declineRoomInvite({
+      inviteId: inv1.invite.inviteId,
+      responderSocketId: "s-target",
+      now: 12_000,
+    });
+    assert.equal(dec1.ok, true);
+
+    // Still blocked after 60s (< 2 min)
+    const tooSoon = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: 12_000 + 60_000,
+    });
+    assert.equal(tooSoon.ok, false);
+
+    // Allowed after 2 min, then 2nd decline -> 10 min cooldown
+    const inv2 = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: 12_000 + DECLINE_COOLDOWN_1_MS + 10,
+    });
+    assert.equal(inv2.ok, true);
+    if (!inv2.ok) return;
+
+    const dec2 = store.declineRoomInvite({
+      inviteId: inv2.invite.inviteId,
+      responderSocketId: "s-target",
+      now: 12_000 + DECLINE_COOLDOWN_1_MS + 100,
+    });
+    assert.equal(dec2.ok, true);
+    if (dec2.ok) {
+      assert.equal(
+        dec2.cooldownUntil,
+        12_000 + DECLINE_COOLDOWN_1_MS + 100 + DECLINE_COOLDOWN_2_MS
+      );
     }
 
-    // If room already started before accepting, resolution fails cleanly
-    const invAfterStart = store.createRoomInvite({
-      fromSocketId: "s-a",
-      fromRoomId: "ROOMA",
-      targetPresenceId: byName.get("空闲游客")!.presenceId,
+    // Block sender via a fresh invite after cooldown, then verify blocked & unblock
+    const tAfter = 12_000 + DECLINE_COOLDOWN_1_MS + 100 + DECLINE_COOLDOWN_2_MS + 10;
+    const inv3 = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
       rooms,
-      now: 1000 + INVITE_COOLDOWN_MS + 10,
+      now: tAfter,
     });
-    assert.equal(invAfterStart.ok, true);
-    if (invAfterStart.ok) {
-      roomA.phase = "ERA_INTRO";
-      const late = store.resolveRoomInvite({
-        inviteId: invAfterStart.invite.inviteId,
-        responderSocketId: "s-g",
-        accept: true,
-        rooms,
-        now: 1000 + INVITE_COOLDOWN_MS + 50,
+    assert.equal(inv3.ok, true);
+    if (!inv3.ok) return;
+
+    const blocked = store.blockSenderByInvite({
+      inviteId: inv3.invite.inviteId,
+      responderSocketId: "s-target",
+      now: tAfter + 50,
+    });
+    assert.equal(blocked.ok, true);
+    assert.equal(store.getSnapshotForSocket("s-target", rooms, undefined, tAfter + 60).blockedPlayers.length, 1);
+
+    const blockedAttempt = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: tAfter + INVITE_COOLDOWN_MS + 1000,
+    });
+    assert.equal(blockedAttempt.ok, false);
+
+    if (blocked.ok) {
+      const unblocked = store.unblockSender({
+        socketId: "s-target",
+        targetPresenceId: blocked.blockedPresenceId,
       });
-      assert.equal(late.ok, false);
+      assert.equal(unblocked.ok, true);
     }
+
+    // Recipient cap (max 3 pending invites from different rooms) and room cap (max 8)
+    const inv4 = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: tAfter + INVITE_COOLDOWN_MS + 2000,
+    });
+    assert.equal(inv4.ok, true);
+
+    // Revoke by room clears pending invites
+    const revokedRoom = store.revokeInvitesForRoom("ESCAL1");
+    assert.equal(revokedRoom.length, 1);
+
+    // Account invalidation removes socket and revokes invites
+    const inv5 = store.createRoomInvite({
+      fromSocketId: "s-host",
+      fromRoomId: "ESCAL1",
+      targetPresenceId: targetPid,
+      rooms,
+      now: tAfter + INVITE_COOLDOWN_MS * 2 + 3000,
+    });
+    assert.equal(inv5.ok, true);
+    const invalidated = store.invalidateAccount(regHost.account.id);
+    assert.equal(invalidated.changed, true);
+    assert.equal(invalidated.revoked.length, 1);
+    assert.ok(MAX_PENDING_INVITES_PER_RECIPIENT === 3 && MAX_PENDING_INVITES_PER_ROOM === 8);
+  });
+
+  it("clears guest IP cooldown immediately when target unblocks that guest, and honors fromIp without prior sync", () => {
+    initPlayerAuthPersistence(tempStorePath());
+    const regTarget = registerPlayerAccount({
+      username: "Target_Guest",
+      password: "password123",
+      nickname: "被邀者",
+    });
+    assert.ok(regTarget.ok);
+    if (!regTarget.ok) return;
+    setAccountOnlineDiscoverable(regTarget.account.id, true);
+
+    const store = new OnlinePresenceStore();
+    store.syncConnection({ socketId: "s-target", accountId: regTarget.account.id, ip: "5.5.5.5" });
+
+    const roomG = createInitialGame("GUEST1", []);
+    roomG.players.push(makeHumanPlayer({ id: "pg", name: "游客房主", socketId: "s-guest-unsynced" }));
+    const rooms = { GUEST1: roomG };
+    const targetPid = store.getSnapshotForSocket("s-guest-unsynced", rooms).players[0].presenceId;
+
+    // Guest has NOT called presenceSync yet, passes fromIp directly
+    const inv1 = store.createRoomInvite({
+      fromSocketId: "s-guest-unsynced",
+      fromRoomId: "GUEST1",
+      targetPresenceId: targetPid,
+      rooms,
+      fromIp: "8.8.8.8",
+      now: 1000,
+    });
+    assert.equal(inv1.ok, true);
+    if (!inv1.ok) return;
+
+    // Target blocks guest -> sets 10-minute IP cooldown
+    const blocked = store.blockSenderByInvite({
+      inviteId: inv1.invite.inviteId,
+      responderSocketId: "s-target",
+      now: 2000,
+    });
+    assert.equal(blocked.ok, true);
+    if (!blocked.ok) return;
+
+    // Even from a brand new socket on same IP, invite is blocked
+    roomG.players[0].socketId = "s-guest-reloaded";
+    const blockedReload = store.createRoomInvite({
+      fromSocketId: "s-guest-reloaded",
+      fromRoomId: "GUEST1",
+      targetPresenceId: targetPid,
+      rooms,
+      fromIp: "8.8.8.8",
+      now: 2000 + INVITE_COOLDOWN_MS + 1000,
+    });
+    assert.equal(blockedReload.ok, false);
+
+    // Target unblocks -> IP cooldown is cleared immediately so guest can invite again after normal cooldown
+    const unblocked = store.unblockSender({
+      socketId: "s-target",
+      targetPresenceId: blocked.blockedPresenceId,
+    });
+    assert.equal(unblocked.ok, true);
+
+    const invAfterUnblock = store.createRoomInvite({
+      fromSocketId: "s-guest-reloaded",
+      fromRoomId: "GUEST1",
+      targetPresenceId: targetPid,
+      rooms,
+      fromIp: "8.8.8.8",
+      now: 2000 + INVITE_COOLDOWN_MS + 2000,
+    });
+    assert.equal(invAfterUnblock.ok, true);
   });
 });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { writeJsonAtomic } from "../util/atomicJson.js";
 import { SAFETY_NOTICE_FROM_NAME } from "../ai/aiSafety.js";
+import { maskForbiddenText } from "../logic/forbiddenText.js";
 import {
   EquippedTagView,
   TAG_BY_ID,
@@ -175,7 +176,11 @@ export function validatePassword(raw: unknown): { ok: true; password: string } |
 }
 
 export function validateNickname(raw: unknown): { ok: true; nickname: string } | { ok: false; message: string } {
-  const nickname = typeof raw === "string" ? raw.trim() : "";
+  const cleaned =
+    typeof raw === "string"
+      ? raw.replace(/[\u200B-\u200D\uFEFF\u0000-\u001F\u007F]/g, "").trim()
+      : "";
+  const nickname = cleaned;
   if (nickname.length < 1 || nickname.length > 12) {
     return { ok: false, message: "昵称需为 1–12 个字符" };
   }
@@ -186,6 +191,9 @@ export function validateNickname(raw: unknown): { ok: true; nickname: string } |
     nickname === SAFETY_NOTICE_FROM_NAME
   ) {
     return { ok: false, message: "该昵称使用系统保留词，请更换昵称" };
+  }
+  if (maskForbiddenText(nickname) !== nickname) {
+    return { ok: false, message: "昵称包含不适宜内容，请更换昵称" };
   }
   return { ok: true, nickname };
 }

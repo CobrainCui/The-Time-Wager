@@ -25,21 +25,25 @@ export const AnalysisWeights = {
     w_short_ratio: 0.5,
     naked_risk_energy_ratio_min: 0.12,
     naked_risk_bonus: 8,
+    w_social_objective: 0.55,
+    w_social_chat: 0.45,
+    w_chat_manipulation_max: 15,
 };
 
 export const FateSketchThresholds = {
-    bridgeSocialMin: 100,
+    bridgeSocialMin: 76,
+    bridgeSecondGapMax: 8,
     /** 真实对局 lt 多在 32–55；曲线抬分后 48+ 才对应明显长期精力主导 */
     gardenerLongTermMin: 48,
-    compassLongTermMax: 32,
+    compassLongTermMax: 42,
     compassRiskMax: 20,
     compassRuleMax: 22,
-    compassRoiMin: 18,
+    compassRoiMin: 15,
     /** 须 > compassRiskMax */
     triggerRiskMin: 24,
     triggerSecondaryMin: 18,
-    /** 真实对局 short 维 25–33；27+ 且低风险可判炼金（规则分可为 0） */
+    /** 真实对局 short 维 25–33；27+ 且须有一定道具/博弈干预才判炼金 */
     alchemistShortTermMin: 27,
-    alchemistRuleMin: 0,
+    alchemistRuleMin: 10,
     alchemistRiskMax: 45,
 };

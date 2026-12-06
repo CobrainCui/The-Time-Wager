@@ -41,8 +41,14 @@ export interface ReplayPlayerMetrics {
   provider: string;
   finalWealth: number;
   finalRank: number;
+  fatePersona?: string;
   socialRank: string | null;
   socialRankReason: string;
+  socialScore?: number | null;
+  socialObjectiveScore?: number | null;
+  socialChatScore?: number | null;
+  uniquePartners?: number;
+  reciprocalPartners?: number;
   tokensUsed: number;
   longEnergy: number;
   shortEnergy: number;
@@ -849,6 +855,9 @@ export function buildProductSessionReplay(
       (e) => e.payload?.targetPlayerId === p.id && e.playerId !== p.id
     ).length;
 
+    const sb = rawP?.ruleEnginePersona?.data?.socialBreakdown;
+    const socialScoreVal = rawP?.ruleEnginePersona?.data?.scores?.socialConnection;
+
     return {
       playerId: p.id,
       name: p.name,
@@ -858,8 +867,22 @@ export function buildProductSessionReplay(
       provider: "",
       finalWealth: p.wealth,
       finalRank: p.rank,
+      fatePersona: p.fatePersona || undefined,
       socialRank: p.socialRank,
       socialRankReason: p.socialRankReason,
+      socialScore:
+        typeof sb?.totalScore === "number"
+          ? Math.round(sb.totalScore)
+          : typeof socialScoreVal === "number"
+            ? Math.round(socialScoreVal)
+            : null,
+      socialObjectiveScore:
+        typeof sb?.objectiveScore === "number" ? Math.round(sb.objectiveScore) : null,
+      socialChatScore:
+        typeof sb?.chatScore === "number" ? Math.round(sb.chatScore) : null,
+      uniquePartners: typeof sb?.uniquePartners === "number" ? sb.uniquePartners : undefined,
+      reciprocalPartners:
+        typeof sb?.reciprocalPartners === "number" ? sb.reciprocalPartners : undefined,
       tokensUsed: p.tokensUsed,
       longEnergy: longE,
       shortEnergy: shortE,
@@ -1440,7 +1463,15 @@ export function buildProductSessionReplay(
 
 function mapLabPlayerMetrics(
   m: LabPlayerMetrics,
-  customMsgCount: number
+  customMsgCount: number,
+  extra?: {
+    fatePersona?: string;
+    socialScore?: number | null;
+    socialObjectiveScore?: number | null;
+    socialChatScore?: number | null;
+    uniquePartners?: number;
+    reciprocalPartners?: number;
+  }
 ): ReplayPlayerMetrics {
   return {
     playerId: m.playerId,
@@ -1451,8 +1482,14 @@ function mapLabPlayerMetrics(
     provider: m.provider,
     finalWealth: m.finalWealth,
     finalRank: m.finalRank,
+    fatePersona: extra?.fatePersona,
     socialRank: m.socialRank,
     socialRankReason: m.socialRankReason,
+    socialScore: extra?.socialScore ?? null,
+    socialObjectiveScore: extra?.socialObjectiveScore ?? null,
+    socialChatScore: extra?.socialChatScore ?? null,
+    uniquePartners: extra?.uniquePartners,
+    reciprocalPartners: extra?.reciprocalPartners,
     tokensUsed: m.tokensUsed,
     longEnergy: m.longEnergy,
     shortEnergy: m.shortEnergy,
@@ -1564,11 +1601,42 @@ export function buildLabSessionReplay(session: LabSessionRecord): SessionReplayR
     predScoreMap.set(`${ps.playerId}:${ps.era}`, { tau: ps.tau, mae: ps.mae });
   }
 
+  const rawPlayerById = new Map(rawPlayers.map((p) => [p.id, p]));
   const playerMetrics: ReplayPlayerMetrics[] = (metrics?.players ?? []).map((m) => {
     const customCount = groupMsgs.filter(
       (gm) => gm.fromId === m.playerId && groupKindById.get(gm.groupId) === "custom"
     ).length;
-    return mapLabPlayerMetrics(m, customCount);
+    const rawP = rawPlayerById.get(m.playerId);
+    const analysis = (rawP?.ruleEnginePersona as {
+      data?: {
+        scores?: { socialConnection?: number };
+        socialBreakdown?: {
+          totalScore?: number;
+          objectiveScore?: number;
+          chatScore?: number | null;
+          uniquePartners?: number;
+          reciprocalPartners?: number;
+        };
+      };
+    } | null)?.data;
+    const sb = analysis?.socialBreakdown;
+    const scScore = analysis?.scores?.socialConnection;
+    return mapLabPlayerMetrics(m, customCount, {
+      fatePersona: rawP?.fatePersona || undefined,
+      socialScore:
+        typeof sb?.totalScore === "number"
+          ? Math.round(sb.totalScore)
+          : typeof scScore === "number"
+            ? Math.round(scScore)
+            : null,
+      socialObjectiveScore:
+        typeof sb?.objectiveScore === "number" ? Math.round(sb.objectiveScore) : null,
+      socialChatScore:
+        typeof sb?.chatScore === "number" ? Math.round(sb.chatScore) : null,
+      uniquePartners: typeof sb?.uniquePartners === "number" ? sb.uniquePartners : undefined,
+      reciprocalPartners:
+        typeof sb?.reciprocalPartners === "number" ? sb.reciprocalPartners : undefined,
+    });
   });
 
   const gameMetrics: ReplayGameMetrics = {

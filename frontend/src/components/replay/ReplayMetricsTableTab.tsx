@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { uiRem } from "../../utils/typography";
+import { FATE_SKETCH_PERSONA_COLORS } from "../../config/personaConfig";
 import { MetricLabel } from "./MetricLabel";
 import type { ReplayPlayerMetrics, SessionReplayReport } from "./replayTypes";
 
@@ -90,8 +91,9 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
             <tr style={{ color: "#94a3b8", textAlign: "right", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
               <th style={{ textAlign: "left", padding: "0.45rem" }}>玩家 / 身份</th>
               <th style={{ padding: "0.45rem" }}>名次 / 财富</th>
+              <th style={{ textAlign: "left", padding: "0.45rem" }}>最终人格</th>
               <th style={{ textAlign: "left", padding: "0.45rem" }}>
-                <MetricLabel glossaryKey="socialRank" labelOverride="社交档" />
+                <MetricLabel glossaryKey="socialRank" labelOverride="社交评级" />
               </th>
               <th style={{ padding: "0.45rem" }}>
                 <MetricLabel glossaryKey="longShare" labelOverride="长/短/风" />
@@ -142,8 +144,38 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
                   </strong>
                 </td>
                 <td style={{ textAlign: "left", padding: "0.5rem 0.45rem" }}>
+                  {p.fatePersona ? (
+                    <span
+                      style={{
+                        color: FATE_SKETCH_PERSONA_COLORS[p.fatePersona] || "#93c5fd",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {p.fatePersona}
+                    </span>
+                  ) : (
+                    <span style={{ color: "#64748b" }}>—</span>
+                  )}
+                </td>
+                <td
+                  style={{ textAlign: "left", padding: "0.5rem 0.45rem" }}
+                  title={
+                    p.socialScore != null
+                      ? `综合社交 ${p.socialScore} 分${
+                          p.socialObjectiveScore != null
+                            ? `（实际协作互动 ${p.socialObjectiveScore}${
+                                p.socialChatScore != null ? ` / 聊天质量 ${p.socialChatScore}` : ""
+                              }）`
+                            : ""
+                        }${p.uniquePartners != null ? ` · 联结 ${p.uniquePartners} 人` : ""}${
+                          p.socialRankReason ? ` · ${p.socialRankReason}` : ""
+                        }`
+                      : p.socialRankReason || undefined
+                  }
+                >
                   <strong style={{ color: "#fbbf24", marginRight: "0.35rem" }}>
                     {p.socialRank ?? "—"}
+                    {p.socialScore != null ? ` · ${p.socialScore}分` : ""}
                   </strong>
                   <span style={{ fontSize: uiRem(0.7), color: "#cbd5e1" }}>
                     {p.socialRankReason || ""}

@@ -242,6 +242,7 @@ export function serializeGameForClient(
         slackedBy: _slackedBy,
         slackEnergyLost: _slackEnergyLost,
         speechInconsistencyCount: _speechInconsistencyCount,
+        socialChatEval: _socialChatEval,
         inventory,
         activeBuffs,
         usedCards,

@@ -1,8 +1,18 @@
-import { GameState, Player, PersonaAnalysis, MbtiPersona, ActiveProject } from "../state/gameState.js";
+import {
+  GameState,
+  Player,
+  PersonaAnalysis,
+  MbtiPersona,
+  SocialBreakdown,
+} from "../state/gameState.js";
 
 import { AnalysisWeights, FateSketchThresholds } from "../secrets.js";
 import { sumRuleInterventionCardWeights } from "./personaMetrics.js";
 import { DECISION_GENE_CONFIG, FATE_SKETCH_CONFIG } from "./personaConfig.js";
+import {
+  computeFusedSocialEvaluation,
+  deriveAutoSocialRank,
+} from "./socialTelemetry.js";
 
 export { AnalysisWeights, FateSketchThresholds };
 
@@ -75,28 +85,22 @@ function calculateRiskTaking(player: Player): number {
   return Math.min(100, score);
 }
 
-function calculateRuleIntervention(player: Player): number {
+function calculateRuleIntervention(
+  player: Player,
+  chatManipulationBonus = 0
+): number {
   const weightedCount = sumRuleInterventionCardWeights(player.usedCards);
   const score =
-    weightedCount * AnalysisWeights.w_rule_intervention_per_card;
+    weightedCount * AnalysisWeights.w_rule_intervention_per_card +
+    chatManipulationBonus;
   return Math.min(100, score);
 }
 
-function calculateSocialConnection(player: Player): number {
-  switch (player.socialRank) {
-    case "A":
-      return 100;
-    case "B":
-      return 80;
-    case "C":
-      return 60;
-    case "D":
-      return 40;
-    case "E":
-      return 20;
-    default:
-      return 0;
-  }
+function calculateSocialConnection(
+  player: Player,
+  game: GameState
+): SocialBreakdown {
+  return computeFusedSocialEvaluation(player, game);
 }
 
 function calculateResourceConversion(player: Player, game: GameState): number {
@@ -142,12 +146,16 @@ export function computePersonaDimensions(
   player: Player,
   game: GameState
 ): PersonaDimensionScores {
+  const social = calculateSocialConnection(player, game);
   return {
     longTermism: calculateLongTermism(player),
     shortTermism: calculateShortTermism(player),
     riskTaking: calculateRiskTaking(player),
-    ruleIntervention: calculateRuleIntervention(player),
-    socialConnection: calculateSocialConnection(player),
+    ruleIntervention: calculateRuleIntervention(
+      player,
+      social.chatManipulationBonus
+    ),
+    socialConnection: social.totalScore,
     resourceConversion: calculateResourceConversion(player, game),
   };
 }
@@ -155,7 +163,8 @@ export function computePersonaDimensions(
 /** 分层判定命运素描（见 persona_scales.md） */
 export function classifyFateSketch(
   scores: PersonaDimensionScores,
-  thresholds = FateSketchThresholds
+  thresholds = FateSketchThresholds,
+  options?: { allowBridge?: boolean }
 ): FateSketchType {
   const {
     longTermism: lt,
@@ -165,8 +174,9 @@ export function classifyFateSketch(
     socialConnection: sc,
     resourceConversion: rc,
   } = scores;
+  const allowBridge = options?.allowBridge ?? true;
 
-  if (sc >= thresholds.bridgeSocialMin) {
+  if (allowBridge && sc >= thresholds.bridgeSocialMin) {
     return "桥梁架构师";
   }
 
@@ -215,17 +225,24 @@ function legacyPersonaScores(scores: PersonaDimensionScores) {
     (100 - scores.longTermism) * 0.6 +
     scores.ruleIntervention * 0.2 +
     scores.resourceConversion * 0.2;
+  const sBridge = scores.socialConnection;
   return {
     compass: sCompass,
     gardener: sGardener,
     trigger: sTrigger,
     alchemist: sAlchemist,
+    bridge: sBridge,
   };
 }
 
 // ========== 决策基因：四轴 MBTI 系统 ==========
 
-function calculateMbtiPersona(player: Player, game: GameState): MbtiPersona {
+function calculateMbtiPersona(
+  player: Player,
+  game: GameState,
+  socialScoreOverride?: number,
+  chatManipulationBonus = 0
+): MbtiPersona {
   const totalEnergy = player.totalEnergyConsumed || 1;
 
   const longRatio = player.investedLongEnergy / totalEnergy;
@@ -248,11 +265,13 @@ function calculateMbtiPersona(player: Player, game: GameState): MbtiPersona {
   const disruptFollowScore = Math.min(
     100,
     sumRuleInterventionCardWeights(player.usedCards) *
-      AnalysisWeights.w_rule_intervention_per_card
+      AnalysisWeights.w_rule_intervention_per_card +
+      chatManipulationBonus
   );
 
   const roiScore = calculateResourceConversion(player, game);
-  const socialScore = calculateSocialConnection(player);
+  const socialScore =
+    socialScoreOverride ?? calculateSocialConnection(player, game).totalScore;
   const profitSocialScore = roiScore - socialScore;
 
   const T = longShortScore >= 0 ? "L" : "Q";
@@ -330,13 +349,76 @@ function ensurePersonaTelemetry(player: Player) {
 // ========== 主入口 ==========
 
 export function analyzeGamePersona(game: GameState) {
-  game.players.forEach((p) => {
+  const prepared = game.players.map((p) => {
     ensurePersonaTelemetry(p);
     backfillInvestedEnergyFromProjects(p, game);
-    const scores = computePersonaDimensions(p, game);
-    const persona = classifyFateSketch(scores);
+    const social = calculateSocialConnection(p, game);
+    if (p.socialRankSource !== "admin" && !p.socialRank) {
+      p.socialRank = deriveAutoSocialRank(social, p.socialChatEval);
+      p.socialRankSource = "auto";
+    }
+    const scores: PersonaDimensionScores = {
+      longTermism: calculateLongTermism(p),
+      shortTermism: calculateShortTermism(p),
+      riskTaking: calculateRiskTaking(p),
+      ruleIntervention: calculateRuleIntervention(p, social.chatManipulationBonus),
+      socialConnection: social.totalScore,
+      resourceConversion: calculateResourceConversion(p, game),
+    };
+    return { player: p, social, scores };
+  });
+
+  // 稀缺制仲裁：
+  // 1) 管理员手动评 A 的玩家直接保留桥梁资格；
+  // 2) 自动评定通道下，3人及以下最多1人、4人及以上最多2人（第2名须距首位<=8分），且须满足跨人联结与可信度条件。
+  const bridgeAllowedIds = new Set<string>();
+  const autoBridgeCandidates: typeof prepared = [];
+  for (const item of prepared) {
+    if (
+      item.scores.socialConnection >= FateSketchThresholds.bridgeSocialMin &&
+      item.social.bridgeEligible
+    ) {
+      if (item.player.socialRankSource === "admin" && item.player.socialRank === "A") {
+        bridgeAllowedIds.add(item.player.id);
+      } else {
+        autoBridgeCandidates.push(item);
+      }
+    }
+  }
+  autoBridgeCandidates.sort((a, b) => {
+    if (b.scores.socialConnection !== a.scores.socialConnection) {
+      return b.scores.socialConnection - a.scores.socialConnection;
+    }
+    if (b.social.reciprocalPartners !== a.social.reciprocalPartners) {
+      return b.social.reciprocalPartners - a.social.reciprocalPartners;
+    }
+    return b.social.uniquePartners - a.social.uniquePartners;
+  });
+  const maxAutoBridges = game.players.length <= 3 ? 1 : 2;
+  if (autoBridgeCandidates.length > 0) {
+    const topScore = autoBridgeCandidates[0]!.scores.socialConnection;
+    for (let i = 0; i < Math.min(maxAutoBridges, autoBridgeCandidates.length); i++) {
+      const cand = autoBridgeCandidates[i]!;
+      if (
+        i === 0 ||
+        topScore - cand.scores.socialConnection <= FateSketchThresholds.bridgeSecondGapMax
+      ) {
+        bridgeAllowedIds.add(cand.player.id);
+      }
+    }
+  }
+
+  for (const { player: p, social, scores } of prepared) {
+    const persona = classifyFateSketch(scores, FateSketchThresholds, {
+      allowBridge: bridgeAllowedIds.has(p.id),
+    });
     const personaScores = legacyPersonaScores(scores);
-    const mbtiPersona = calculateMbtiPersona(p, game);
+    const mbtiPersona = calculateMbtiPersona(
+      p,
+      game,
+      social.totalScore,
+      social.chatManipulationBonus
+    );
 
     p.analysisResult = {
       scores,
@@ -344,10 +426,11 @@ export function analyzeGamePersona(game: GameState) {
       primaryPersona: persona,
       primaryPersonaDesc: FATE_SKETCH_CONFIG[persona]?.desc || "暂无描述",
       mbtiPersona,
+      socialBreakdown: social,
     };
 
     console.log(
-      `📊 玩家 ${p.name} 命运素描: ${persona} | 决策基因: ${mbtiPersona.code} ${mbtiPersona.label}`
+      `📊 玩家 ${p.name} 命运素描: ${persona} | 社交:${Math.round(scores.socialConnection)}(互动${social.objectiveScore}/聊${social.chatScore ?? "-"}) | 决策基因: ${mbtiPersona.code} ${mbtiPersona.label}`
     );
-  });
+  }
 }
