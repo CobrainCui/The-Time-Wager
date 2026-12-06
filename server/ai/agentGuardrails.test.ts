@@ -117,7 +117,7 @@ test("输出闸门拦截红线，正常讲解原样通过", () => {
 
   const normal =
     "拍卖共 3 场，起拍价 5 财富，每次加价步长 5；出价只冻结财富，不会立刻扣钱。\n" +
-    "玩家之间可以转账给其他玩家 5 财富，转账留言会公开。";
+    "玩家之间可以转账给其他玩家 5 财富，转账留言会公开。长期项目并不是稳赚不赔。";
   assert.deepEqual(guardRuleAgentReply(normal), { ok: true, text: normal, reasons: [] });
 });
 

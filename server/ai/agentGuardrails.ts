@@ -250,7 +250,7 @@ const OUTPUT_RULES: GuardRule[] = [
   },
   {
     reason: "real_money",
-    re: /扫码|返利|刷单|稳赚|带你赚钱|真实货币|私下(?:交易|转账)/,
+    re: /扫码|返利|刷单|带你赚钱|真实货币|私下(?:交易|转账)/,
   },
   {
     reason: "contact",

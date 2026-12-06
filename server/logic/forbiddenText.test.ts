@@ -77,4 +77,10 @@ describe("forbiddenText", () => {
     assert.equal(maskForbiddenText("", TEST_LIST), "");
     assert.equal(sanitizeTransactionNote("   ", TEST_LIST), "");
   });
+
+  it("allows tabletop bargaining phrases while masking off-platform scams", () => {
+    assert.equal(sanitizeTransactionNote("这轮投短期稳赚不赔，咱们私聊转账分一下"), "这轮投短期稳赚不赔，咱们私聊转账分一下");
+    assert.equal(sanitizeTransactionNote("先免费领取一张再说"), "先免费领取一张再说");
+    assert.equal(sanitizeTransactionNote("加微信123，刷单返利"), "***123，****");
+  });
 });

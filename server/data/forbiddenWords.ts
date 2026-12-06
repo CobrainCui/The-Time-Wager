@@ -38,11 +38,8 @@ export const FORBIDDEN_WORDS_ZH: readonly string[] = [
   // 诈骗引流
   "加微信",
   "加VX",
-  "私聊转账",
   "刷单返利",
-  "稳赚不赔",
   "点击链接",
-  "免费领取",
 ];
 
 export const FORBIDDEN_WORDS_EN: readonly string[] = [
