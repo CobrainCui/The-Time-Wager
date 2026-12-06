@@ -2,6 +2,7 @@ import fs from "fs";
 import { GameState, getWealthiestPlayer } from "./gameState.js";
 import { buildSessionExport } from "../export/sessionExport.js";
 import { writeJsonAtomic } from "../util/atomicJson.js";
+import { recordGameCompleted } from "./visitorStats.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
 import {
   CommunityLeaderboardEntry,
@@ -196,6 +197,7 @@ export function archiveCompletedSession(game: GameState): GameSessionRecord {
   sessionsById.set(sessionId, record);
   rebuildCommunityLeaderboardFromArchive();
   persistToDisk();
+  recordGameCompleted(game, completedAt);
   return { ...sessionsById.get(sessionId)! };
 }
 
@@ -340,6 +342,35 @@ export function getSessionStats() {
     completedThisWeek: thisWeek,
     onLeaderboard,
     maxCommunityWealth: maxWealth,
+  };
+}
+
+/** 后台「用户与访客数据」用：完赛对局的汇总（均为有效局，不含作废） */
+export function getGameAggregates(now = Date.now()) {
+  const active = [...sessionsById.values()].filter((s) => s.status === "active" && !s.migrated);
+  const dayMs = 24 * 60 * 60 * 1000;
+  // 与访客统计一致：按北京时间切天
+  const tz = 8 * 60 * 60 * 1000;
+  const todayStart = Math.floor((now + tz) / dayMs) * dayMs - tz;
+  const completedToday = active.filter((s) => s.completedAt >= todayStart).length;
+  const completed7d = active.filter((s) => s.completedAt >= todayStart - 6 * dayMs).length;
+  const durations = active
+    .filter((s) => s.sessionStartedAt && s.completedAt > s.sessionStartedAt)
+    .map((s) => (s.completedAt - (s.sessionStartedAt as number)) / 60000)
+    .filter((m) => m < 24 * 60);
+  const humanCounts = active
+    .map((s) => s.humanPlayerCount)
+    .filter((n): n is number => typeof n === "number");
+  const avg = (xs: number[]) =>
+    xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : 0;
+  return {
+    totalCompleted: active.length,
+    completedToday,
+    completed7d,
+    avgDurationMinutes: avg(durations),
+    avgHumanPlayers: avg(humanCounts),
+    soloHumanGames: humanCounts.filter((n) => n <= 1).length,
+    multiHumanGames: humanCounts.filter((n) => n >= 2).length,
   };
 }
 

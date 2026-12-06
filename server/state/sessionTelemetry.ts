@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { recordGameStarted } from "./visitorStats.js";
 import { ActiveProject, GameState, SettlementProjectResult } from "./gameState.js";
 
 export type SessionEventType =
@@ -85,6 +86,7 @@ export function ensureSessionStarted(game: GameState): void {
   if (!game.sessionStartedAt) {
     game.sessionStartedAt = Date.now();
     game.sessionId = crypto.randomUUID();
+    recordGameStarted(game);
   }
 }
 

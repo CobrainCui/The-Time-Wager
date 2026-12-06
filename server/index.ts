@@ -3,6 +3,12 @@ import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 import { registerSocketHandlers } from "./network/socketHandlers.js";
+import {
+  getVisitorSummary,
+  initVisitorStatsPersistence,
+  onSocketConnect,
+  onSocketDisconnect,
+} from "./state/visitorStats.js";
 import { getGameIo, setGameIo } from "./network/gameIo.js";
 import { broadcastUpdate } from "./network/broadcast.js";
 import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions, customTagImagesVersions } from "./state/store.js";
@@ -60,6 +66,7 @@ import {
 import {
   countSessionsByAccount,
   getAccountMatchStats,
+  getGameAggregates,
   getSessionById,
   getSessionSnapshot,
   getSessionStats,
@@ -120,6 +127,7 @@ initCommunityLeaderboardPersistence(
 initSessionArchivePersistence(path.join(__dirname, "../data/session_archive.json"));
 initPlayerAuthPersistence(path.join(__dirname, "../data/player_accounts.json"));
 initFeedbackPersistence(path.join(__dirname, "../data/feedback.json"));
+initVisitorStatsPersistence(path.join(__dirname, "../data/visitor_stats.json"));
 initIssueFeedbackPersistence(path.join(__dirname, "../data/issue_feedback.json"));
 initLabStore({
   runsPath: path.join(__dirname, "../data/lab_runs.json"),
@@ -928,6 +936,31 @@ app.post("/api/admin/player-accounts/:accountId/reset-password", express.json({ 
   res.json({ ok: true, account: result.account });
 });
 
+app.get("/api/admin/user-stats", requireAdminToken, (_req, res) => {
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const todayStart = new Date(now);
+  todayStart.setHours(0, 0, 0, 0);
+  const counts = countSessionsByAccount();
+  const accounts = listPlayerAccountsForAdmin("");
+  const gamesOf = (id: string) => counts.get(id) ?? 0;
+  const playedAccounts = accounts.filter((a) => gamesOf(a.id) > 0);
+  res.json({
+    generatedAt: now,
+    visitors: getVisitorSummary(now),
+    accounts: {
+      total: accounts.length,
+      newToday: accounts.filter((a) => a.createdAt >= todayStart.getTime()).length,
+      new7d: accounts.filter((a) => a.createdAt >= now - 7 * dayMs).length,
+      active7d: accounts.filter((a) => a.lastLoginAt >= now - 7 * dayMs).length,
+      played: playedAccounts.length,
+      repeatPlayers: playedAccounts.filter((a) => gamesOf(a.id) >= 2).length,
+      neverPlayed: accounts.length - playedAccounts.length,
+    },
+    games: getGameAggregates(now),
+  });
+});
+
 app.get("/api/admin/sessions/stats", requireAdminToken, (_req, res) => {
   res.json(getSessionStats());
 });
@@ -1139,6 +1172,12 @@ setGameIo(io);
 const PORT = Number(process.env.PORT) || 3001;
 
 io.on("connection", (socket) => {
+  try {
+    onSocketConnect(socket.id, socket.handshake.auth?.visitorId);
+  } catch (err) {
+    console.error("visitor stats connect failed:", err);
+  }
+  socket.on("disconnect", () => onSocketDisconnect(socket.id));
   registerSocketHandlers(io, socket);
 });
 

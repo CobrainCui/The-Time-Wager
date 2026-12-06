@@ -1,3 +1,4 @@
+import { recordRoomJoined } from "../state/visitorStats.js";
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { Server, Socket } from "socket.io";
 import {
@@ -859,6 +860,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     syncChatGroupsOnRosterChange(game);
     let humanCountAfter = 0;
     if (!player.isAI) {
+      recordRoomJoined(socket.id, game.roomId, player.id, !!player.accountId);
       // 第一个真人成为房主；后来的真人不会被 AI 挤掉
       ensureRoomOwner(game, player.id);
       humanCountAfter = game.players.filter((p) => !isAiPlayer(p)).length;
