@@ -185,6 +185,12 @@ function getAuctionLotSignal(state: AiRoomState, lotKey: string): AbortSignal {
   return controller.signal;
 }
 
+/** 到点落槌时调用：中止该房间正在进行的拍卖 AI 请求，让「思考中」立刻消失。 */
+export function abortAuctionAiTurns(roomId: string): void {
+  const state = AI_ROOMS.get(roomId);
+  if (state) clearAuctionLotAbort(state);
+}
+
 function clearTimersInState(state: AiRoomState): void {
   clearAuctionLotAbort(state);
   for (const b of state.dmBatches.values()) {
@@ -2502,12 +2508,12 @@ async function decideAuctionPlan(
           ? {
               thinkingBudget: profile.difficulty === "hard" ? 640 : 384,
               reasoningEffort: profile.difficulty === "hard" ? "medium" : "low",
-              timeoutMs: 14_000,
+              timeoutMs: 10_000,
               maxOutputTokens: 2_400,
             }
           : undefined,
         fast: {
-          timeoutMs: 18_000,
+          timeoutMs: 12_000,
           maxRetries: 1,
           maxOutputTokens: 2_048,
         },
@@ -2545,7 +2551,23 @@ async function decideAuctionPlan(
   return { plan: chooseAuctionAction(game, ai, profile, 0), usedLlm: false };
 }
 
-/** 串行化同房间内的拍卖决策，彻底消除多名 AI 并发抢同一口最低价的竞态。 */
+/** AI 抢了真人的最高价：像真人互相超越时一样提醒被超越的真人。 */
+function notifyOutbidHuman(
+  game: GameState,
+  io: Server | null,
+  outbidPlayerId: string | undefined,
+  amount: number
+): void {
+  if (!io || !outbidPlayerId) return;
+  const target = game.players.find((p) => p.id === outbidPlayerId);
+  if (!target || isAiPlayer(target) || !target.socketId) return;
+  io.to(target.socketId).emit("playerNotify", {
+    type: "auction",
+    message: `有人出得比你高：现在最高价 ${amount}`,
+  });
+}
+
+/** 同房间「应用出价」这一步串行（LLM 思考本身并行），消除多名 AI 并发抢同一口最低价的竞态。 */
 function enqueueAuctionRoomStep<T>(roomId: string, fn: () => Promise<T>): Promise<T> {
   const prev = AUCTION_ROOM_SERIAL.get(roomId) ?? Promise.resolve();
   const next = prev.then(fn, fn);
@@ -2570,7 +2592,8 @@ async function runAuctionTurn(
   const focus = game.auctionFocusCardId;
   if (!focus || game.phase !== "AUCTION") return false;
 
-  return enqueueAuctionRoomStep(game.roomId, async () => {
+  // 注意：LLM 决策并行进行（不再串行排队堵住落槌）；只有「重新校验 + 应用出价」才进房间队列。
+  {
     if (!AI_ROOMS.has(game.roomId)) return false;
     if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
     const lotKey = `${game.currentEra}:${focus}`;
@@ -2611,6 +2634,7 @@ async function runAuctionTurn(
         return false;
       }
 
+      const decisionSignature = auctionSignature(game);
       const decided = await decideAuctionPlan(game, ai, profile, state, lotSignal);
       if (lotSignal.aborted || !game.players.some((p) => p.id === ai.id)) return false;
       if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
@@ -2643,92 +2667,118 @@ async function runAuctionTurn(
         return false;
       }
       const plan = decided.plan;
-      lot.decisions += 1;
-      logDebug(
-        `auction ${ai.name} ${focus} action=${plan.action} amount=${plan.amount ?? "-"} decisions=${lot.decisions}`
-      );
-      let acted = false;
-
-      if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) {
-        return false;
-      }
-
-      if (plan.action === "force_buy") {
-        const result = useForceBuyCard(game, ai.id);
-        lot.passed = true;
-        acted = result.success;
-        if (result.success && result.auctionSold && io) {
-          io.to(game.roomId).emit("playerNotify", {
-            type: "auction_sold",
-            message: formatAuctionSoldMessage(game, result.auctionSold),
-          });
+      return await enqueueAuctionRoomStep(game.roomId, async () => {
+        // 排队期间局面可能已变（落槌、换拍品、别人加价），这里按最新状态重新校验
+        if (lotSignal.aborted || !AI_ROOMS.has(game.roomId)) return false;
+        if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
+        lot.decisions += 1;
+        logDebug(
+          `auction ${ai.name} ${focus} action=${plan.action} amount=${plan.amount ?? "-"} decisions=${lot.decisions}`
+        );
+        let acted = false;
+        let staleDecision = false;
+  
+        if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) {
+          return false;
         }
-        if (result.success && (game.phase as string) === "AUCTION" && game.auctionFocusCardId) {
-          setTimeout(() => void handleAIPhase(game, io), 150);
+        const leadingAtApply = getLeadingBidOnFocus(game);
+        if (leadingAtApply?.playerId === ai.id) {
+          lot.doneSignature = auctionSignature(game);
+          return false;
         }
-      } else if (plan.action === "bid" && typeof plan.amount === "number" && Number.isFinite(plan.amount)) {
-        const latestMin = getMinimumNextBid(game);
-        const plannedAmount = Math.max(0, Math.floor(plan.amount));
-        if (plannedAmount >= latestMin) {
-          const result = placeAuctionBid(game, ai.id, plannedAmount);
-          if (result.ok) {
-            acted = true;
+        if (
+          (plan.action === "bid" || plan.action === "force_buy") &&
+          leadingAtApply &&
+          typeof game.autoHostNextActionAt === "number" &&
+          Date.now() >= game.autoHostNextActionAt
+        ) {
+          // 落槌时间已到：不允许 AI 在最后一刻偷袭，让真人有反应时间
+          lot.doneSignature = auctionSignature(game);
+          logDebug(`auction ${ai.name} ${focus} 落槌时间已到，丢弃本次出价`);
+          return false;
+        }
+  
+        if (plan.action === "force_buy") {
+          const result = useForceBuyCard(game, ai.id);
+          lot.passed = true;
+          acted = result.success;
+          if (result.success && result.auctionSold && io) {
+            io.to(game.roomId).emit("playerNotify", {
+              type: "auction_sold",
+              message: formatAuctionSoldMessage(game, result.auctionSold),
+            });
+          }
+          if (result.success && (game.phase as string) === "AUCTION" && game.auctionFocusCardId) {
+            setTimeout(() => void handleAIPhase(game, io), 150);
+          }
+        } else if (plan.action === "bid" && typeof plan.amount === "number" && Number.isFinite(plan.amount)) {
+          const latestMin = getMinimumNextBid(game);
+          const plannedAmount = Math.max(0, Math.floor(plan.amount));
+          if (plannedAmount >= latestMin) {
+            const result = placeAuctionBid(game, ai.id, plannedAmount);
+            if (result.ok) {
+              acted = true;
+              notifyOutbidHuman(game, io, result.outbidPlayerId, result.bid.amount);
+            } else {
+              lot.passed = true;
+              game.logs.push(`⏭️ AI「${ai.name}」无法出价（${result.message ?? "出价无效"}），跳过本张`);
+            }
           } else {
-            lot.passed = true;
-            game.logs.push(`⏭️ AI「${ai.name}」无法出价（${result.message ?? "出价无效"}），跳过本张`);
+            // 严禁私自帮 AI 加价越过其上限；仅当当前最低加价已超其可用财富时直接放弃本张
+            if (latestMin > playerAvailableWealth(game, ai)) {
+              lot.passed = true;
+            } else if (auctionSignature(game) !== decisionSignature) {
+              // 思考期间别人已加价：这次决策基于旧价格，不算「已处理」，让它对新价格重新决策
+              staleDecision = true;
+            }
+            game.logs.push(
+              `⏭️ AI「${ai.name}」出价 ${plannedAmount} 低于最新最低价 ${latestMin}，不强行加价`
+            );
           }
         } else {
-          // 严禁私自帮 AI 加价越过其上限；仅当当前最低加价已超其可用财富时直接放弃本张
-          if (latestMin > playerAvailableWealth(game, ai)) {
-            lot.passed = true;
-          }
-          game.logs.push(
-            `⏭️ AI「${ai.name}」出价 ${plannedAmount} 低于最新最低价 ${latestMin}，不强行加价`
-          );
+          lot.passed = true;
         }
-      } else {
-        lot.passed = true;
-      }
-
-      lot.doneSignature = auctionSignature(game);
-      if (decided.usedLlm) {
-        const aucSummary =
-          plan.action === "bid"
-            ? `出价 ${plan.amount} 竞拍 ${focus}`
-            : plan.action === "force_buy"
-              ? `强买强卖 ${focus}`
-              : `放弃竞拍 ${focus}`;
-        recordAiDecision(game, ai, {
-          kind: "auction",
-          reasoning: plan.reasoning || "",
-          rawThinking: decided.rawThinking,
-          summary: aucSummary,
-          totalTokens: decided.totalTokens,
-          latencyMs: decided.latencyMs,
-        });
-        getAiMemory(state, ai.id).record("action", aucSummary, {
-          globalRound: game.globalRound,
-          era: game.currentEra,
-          roundInEra: game.roundInEra,
-        });
-      }
-      appendSessionEvent(
-        game,
-        "ai_action",
-        { kind: "auction", cardId: focus, action: plan.action, amount: plan.amount ?? null, reasoning: plan.reasoning },
-        ai.id
-      );
-      if (acted) {
-        syncAutoAuctionDeadline(game);
-      }
-      if (io && acted) {
-        broadcastUpdate(io, game);
-      }
-      return acted;
+  
+        if (!staleDecision) lot.doneSignature = auctionSignature(game);
+        if (decided.usedLlm) {
+          const aucSummary =
+            plan.action === "bid"
+              ? `出价 ${plan.amount} 竞拍 ${focus}`
+              : plan.action === "force_buy"
+                ? `强买强卖 ${focus}`
+                : `放弃竞拍 ${focus}`;
+          recordAiDecision(game, ai, {
+            kind: "auction",
+            reasoning: plan.reasoning || "",
+            rawThinking: decided.rawThinking,
+            summary: aucSummary,
+            totalTokens: decided.totalTokens,
+            latencyMs: decided.latencyMs,
+          });
+          getAiMemory(state, ai.id).record("action", aucSummary, {
+            globalRound: game.globalRound,
+            era: game.currentEra,
+            roundInEra: game.roundInEra,
+          });
+        }
+        appendSessionEvent(
+          game,
+          "ai_action",
+          { kind: "auction", cardId: focus, action: plan.action, amount: plan.amount ?? null, reasoning: plan.reasoning },
+          ai.id
+        );
+        if (acted) {
+          syncAutoAuctionDeadline(game);
+        }
+        if (io && acted) {
+          broadcastUpdate(io, game);
+        }
+        return acted;
+      });
     } finally {
       setAiTurnStatus(game, ai, "idle", io);
     }
-  });
+  }
 }
 
 async function runAiTurn(
@@ -3043,7 +3093,10 @@ function ensureAiProgressInner(game: GameState, io: Server | null): boolean {
       lot.decisions += 1;
       if (plan.action === "bid" && typeof plan.amount === "number" && Number.isFinite(plan.amount)) {
         const result = placeAuctionBid(game, ai.id, plan.amount);
-        if (result.ok) syncAutoAuctionDeadline(game);
+        if (result.ok) {
+          syncAutoAuctionDeadline(game);
+          notifyOutbidHuman(game, io, result.outbidPlayerId, result.bid.amount);
+        }
         changed = result.ok || changed;
         if (!result.ok) lot.passed = true;
       } else if (plan.action === "force_buy") {

@@ -409,6 +409,50 @@ test("autoAuction updates and signals new deadline immediately when a bid arrive
   resetAutoHostState(game.roomId);
 });
 
+test("软收盘：单张上限前一秒才有人出价，也必须留足反应时间再落槌", () => {
+  const game = createInitialGame(roomId("auction-soft-close"), []);
+  game.autoHostEnabled = true;
+  const h1 = player("h1");
+  const ai1 = player("ai-1", { isAI: true });
+  game.players = [h1, ai1];
+  game.phase = "AUCTION";
+  game.currentEra = 2;
+  game.roundInEra = 1;
+  const t0 = Date.now();
+  game.auctionFocusCardId = "buff_gold";
+  game.auctionFocusSetAt = t0;
+  game.auctionDistributedCardIds = [];
+  game.auctionCompletedDeals = [];
+  game.auctionBids = [];
+  game.auctionPassedCardIds = [];
+
+  // 真人先出价，随后 AI 在接近单张上限时才抢价
+  const humanBid = placeAuctionBid(game, h1.id, 5);
+  assert.equal(humanBid.ok, true);
+  humanBid.bid.timestamp = t0 + 2_000;
+  const lateBidAt = t0 + AUTO_HOST_CONFIG.auctionLotMaxMs - 1_000;
+  const aiBid = placeAuctionBid(game, ai1.id, 10);
+  assert.equal(aiBid.ok, true);
+  aiBid.bid.timestamp = lateBidAt;
+
+  ensureAutoHost(game, null, lateBidAt + 100);
+  assert.ok(
+    game.autoHostNextActionAt! >= lateBidAt + AUTO_HOST_CONFIG.auctionMinReactionMs,
+    "最后一刻的出价后落槌时间必须 ≥ 出价时间 + 反应时间"
+  );
+
+  // 越过原来的单张上限后，仍不能落槌（真人还有反应时间）
+  assert.equal(ensureAutoHost(game, null, t0 + AUTO_HOST_CONFIG.auctionLotMaxMs + 500), false);
+  assert.equal(game.auctionFocusCardId, "buff_gold");
+  assert.equal(ai1.wealth, 100);
+
+  // 到点才落槌，卡归最后出价的 AI
+  assert.equal(ensureAutoHost(game, null, game.autoHostNextActionAt!), true);
+  assert.equal(ai1.wealth, 90);
+  assert.ok(ai1.inventory.includes("buff_gold"));
+  resetAutoHostState(game.roomId);
+});
+
 test("autoAuction waits within hardDeadline if AI turn is in flight, then settles at hardDeadline", () => {
   const game = createInitialGame(roomId("auction-inflight"), []);
   game.autoHostEnabled = true;

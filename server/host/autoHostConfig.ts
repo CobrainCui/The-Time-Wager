@@ -24,6 +24,10 @@ export const AUTO_HOST_CONFIG = {
   auctionIdleMs: envInt("AUTO_AUCTION_IDLE_MS", 12_000, 4_000),
   /** 拍卖：单张卡最长停留时间（无人出价也会结束） */
   auctionLotMaxMs: envInt("AUTO_AUCTION_LOT_MS", 40_000, 15_000),
+  /** 拍卖：任何一口出价之后，至少留给其他人的反应时间（软收盘，不会被单张上限压缩） */
+  auctionMinReactionMs: envInt("AUTO_AUCTION_REACTION_MS", 8_000, 3_000),
+  /** 拍卖：有人出价后，单张卡的绝对封顶（防止无限加价拖死牌局） */
+  auctionLotAbsoluteMaxMs: envInt("AUTO_AUCTION_ABS_LOT_MS", 120_000, 30_000),
   /**
    * 有在线真人时，阶段停留超过该时长后由系统主持人发提醒（不自动推进）。
    * 每个阶段最多提醒 3 次。

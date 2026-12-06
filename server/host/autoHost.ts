@@ -28,7 +28,7 @@ import {
 } from "../logic/lotterySettle.js";
 import { finalizeCommunityName } from "../state/communityNaming.js";
 import { sanitizeCommunityName } from "../state/communityLeaderboard.js";
-import { ensureAiCommunityNaming, handleAIPhase, hasAiTurnInFlight } from "../ai/aiOrchestrator.js";
+import { ensureAiCommunityNaming, handleAIPhase, hasAiTurnInFlight, abortAuctionAiTurns } from "../ai/aiOrchestrator.js";
 import { clearActionDeadline } from "../state/actionDeadline.js";
 import { AI_CONFIG } from "../ai/aiConfig.js";
 import { broadcastUpdate } from "../network/broadcast.js";
@@ -260,10 +260,22 @@ export function syncAutoAuctionDeadline(game: GameState, now = Date.now()): bool
         (b.status === "leading" || b.status === "outbid")
     )
     .reduce((max, b) => Math.max(max, b.timestamp), 0);
-  const idleDeadline = Math.max(focusAt, lastBidAt) + AUTO_HOST_CONFIG.auctionIdleMs;
+  let deadline: number;
+  if (lastBidAt > 0) {
+    // 软收盘：已有出价时，落槌时间只跟「最后一口出价」走，不被单张上限压缩；
+    // 无论 AI 还是真人，任何一口出价之后都至少留 auctionMinReactionMs 的反应时间。
+    const afterBid = lastBidAt + Math.max(AUTO_HOST_CONFIG.auctionIdleMs, AUTO_HOST_CONFIG.auctionMinReactionMs);
+    const absoluteCap = focusAt + AUTO_HOST_CONFIG.auctionLotAbsoluteMaxMs;
+    deadline = Math.max(Math.min(afterBid, absoluteCap), lastBidAt + AUTO_HOST_CONFIG.auctionMinReactionMs);
+    if (game.autoHostNextActionAt === deadline) return false;
+    game.autoHostNextActionAt = deadline;
+    return true;
+  }
+  const idleDeadline = focusAt + AUTO_HOST_CONFIG.auctionIdleMs;
   const hardDeadline = focusAt + AUTO_HOST_CONFIG.auctionLotMaxMs;
   const baseDeadline = Math.min(idleDeadline, hardDeadline);
-  const deadline =
+  // 还没人出价：允许因 AI 正在思考而延期（最长到单张上限），此时没有人会被抢拍
+  deadline =
     typeof game.autoHostNextActionAt === "number" &&
     game.autoHostNextActionAt > baseDeadline &&
     game.autoHostNextActionAt <= hardDeadline &&
@@ -309,8 +321,10 @@ function autoAuction(game: GameState, io: Server | null, now: number): boolean {
   const deadline = game.autoHostNextActionAt ?? now;
   if (now < deadline) return deadlineChanged;
 
+  const leading = getLeadingBidOnFocus(game);
   const hardDeadline = (game.auctionFocusSetAt ?? now) + AUTO_HOST_CONFIG.auctionLotMaxMs;
-  if (now < hardDeadline && hasAiTurnInFlight(game.roomId)) {
+  // 只有「还没人出价」时才为 AI 思考延期；已有领先出价就到点落槌，不能让 AI 拖住真人
+  if (!leading && now < hardDeadline && hasAiTurnInFlight(game.roomId)) {
     const extended = Math.min(hardDeadline, now + 4_000);
     if (game.autoHostNextActionAt !== extended) {
       game.autoHostNextActionAt = extended;
@@ -318,8 +332,8 @@ function autoAuction(game: GameState, io: Server | null, now: number): boolean {
     }
     return false;
   }
+  if (leading) abortAuctionAiTurns(game.roomId);
 
-  const leading = getLeadingBidOnFocus(game);
   let action: "sold" | "passed" = "passed";
   if (leading) {
     const result = hammerAuctionLot(game);
