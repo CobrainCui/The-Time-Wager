@@ -111,8 +111,14 @@ export const ChatPanel = memo<ChatPanelProps>(function ChatPanel({
             />
           )}
         </div>
-        <button type="button" className="player-chat-icon-btn" onClick={onCollapse} aria-label="收起">
-          ─
+        <button
+          type="button"
+          className="player-chat-icon-btn"
+          onClick={onCollapse}
+          aria-label="收起"
+          title="关闭"
+        >
+          ×
         </button>
       </div>
       <div

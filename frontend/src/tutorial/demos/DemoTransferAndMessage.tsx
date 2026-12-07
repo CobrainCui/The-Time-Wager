@@ -289,7 +289,7 @@ export const DemoTransferAndMessage: React.FC<{ playerName?: string }> = () => {
                       onClick={() => setExpanded(playerId, false)}
                       aria-label="收起"
                     >
-                      ─
+                      ×
                     </button>
                   </div>
                   <div className="player-chat-messages">

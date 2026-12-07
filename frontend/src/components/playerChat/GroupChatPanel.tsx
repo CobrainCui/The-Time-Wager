@@ -94,34 +94,47 @@ export const GroupChatPanel = memo<Props>(function GroupChatPanel({
               退群
             </button>
           )}
-          <button type="button" className="player-chat-icon-btn" onClick={onCollapse} aria-label="收起">
-            ─
+          <button
+            type="button"
+            className="player-chat-icon-btn"
+            onClick={onCollapse}
+            aria-label="收起"
+            title="关闭"
+          >
+            ×
           </button>
         </div>
       </div>
-      {members.length > 0 && membersOpen && (
-        <div className="player-chat-group-members" aria-label="群成员列表">
-          <span className="player-chat-group-members-label">群成员</span>
-          <div className="player-chat-group-members-list">
-            {members.map((m) => (
-              <span
-                key={m.id}
-                className={`player-chat-group-member-pill${m.isMe ? " is-me" : ""}${!m.connected ? " is-off" : ""}`}
-                title={m.connected ? m.name : `${m.name}（离线）`}
-              >
-                {m.name}
-                {m.equippedTag && (
-                  <PlayerTagBadge
-                    tag={toBadgeVisualInput(m.equippedTag)}
-                    tagImages={tagImages}
-                    size="xs"
-                    onClick={onInspectTag ? () => onInspectTag(m.equippedTag!, m.name) : undefined}
-                  />
-                )}
-                {m.isMe && <em className="player-chat-group-member-tag">我</em>}
-                {m.isAI && <em className="player-chat-group-member-tag is-ai">AI</em>}
-              </span>
-            ))}
+      {members.length > 0 && (
+        <div
+          className={`player-chat-group-members-collapse${membersOpen ? " is-open" : ""}`}
+          aria-hidden={!membersOpen}
+        >
+          <div className="player-chat-group-members-collapse__inner">
+            <div className="player-chat-group-members" aria-label="群成员列表">
+              <span className="player-chat-group-members-label">群成员</span>
+              <div className="player-chat-group-members-list">
+                {members.map((m) => (
+                  <span
+                    key={m.id}
+                    className={`player-chat-group-member-pill${m.isMe ? " is-me" : ""}${!m.connected ? " is-off" : ""}`}
+                    title={m.connected ? m.name : `${m.name}（离线）`}
+                  >
+                    {m.name}
+                    {m.equippedTag && (
+                      <PlayerTagBadge
+                        tag={toBadgeVisualInput(m.equippedTag)}
+                        tagImages={tagImages}
+                        size="xs"
+                        onClick={onInspectTag ? () => onInspectTag(m.equippedTag!, m.name) : undefined}
+                      />
+                    )}
+                    {m.isMe && <em className="player-chat-group-member-tag">我</em>}
+                    {m.isAI && <em className="player-chat-group-member-tag is-ai">AI</em>}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

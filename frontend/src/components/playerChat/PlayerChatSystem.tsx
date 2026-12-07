@@ -28,12 +28,13 @@ import {
 } from "../../utils/transactionLogMerge";
 import type { ComposerDraft } from "./chatComposerDraft";
 import {
-  buildDisplayOrder,
-  bumpCollapsedRecency,
-  mergePeerListIntoRecency,
-  promoteExpandedStack,
-  removeFromExpandedStack,
-} from "./chatDockOrder";
+  buildStableGroupThreadIds,
+  buildVisiblePanelSlots,
+  closeThreadFromStack,
+  enforceOpenCap,
+  openThreadWithCap,
+  pruneThreadIdLists,
+} from "./chatDockLayout";
 import { ExpandedChatDockPanel } from "./ExpandedChatDockPanel";
 import { GroupChatPanel, type GroupMemberView } from "./GroupChatPanel";
 import { isAiPlayer } from "../../utils/isAiPlayer";
@@ -45,15 +46,17 @@ import {
   peerDockAttention,
   peerMinibarAriaLabel,
   pickLatestDockAction,
-  sortCollapsedPeerIds,
   summarizeDockAttention,
 } from "./chatDockAttention";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { TagDetailModal, type TagDetailSelection } from "../PlayerTagBadge";
 
 /** 乐观气泡超时未对账则标为发送失败 */
 const OPTIMISTIC_TIMEOUT_MS = 8_000;
 const ATTENTION_FLASH_MS = 2_500;
 const DOCK_PREVIEW_HINT_MS = 4_000;
+const PANEL_CLOSE_ANIM_MS = 185;
+const PANEL_HIGHLIGHT_MS = 420;
 
 function txInvolvesMe(tx: Transaction, myId: string): boolean {
   return tx.fromId === myId || tx.toId === myId;
@@ -79,13 +82,25 @@ export const PlayerChatSystem: React.FC<{
   readOnly?: boolean;
 }> = ({ game, me, tagImages = {}, readOnly = false }) => {
   const gameRef = useRef(game);
-  gameRef.current = game;
 
   const [threads, setThreads] = useState<Record<string, ChatThread>>({});
   const [expandedStack, setExpandedStack] = useState<string[]>([]);
-  const [collapsedRecency, setCollapsedRecency] = useState<string[]>([]);
+  const [closingIds, setClosingIds] = useState<Set<string>>(() => new Set());
+  const [closingSnapshot, setClosingSnapshot] = useState<string[]>([]);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [respondingTxIds, setRespondingTxIds] = useState<Set<string>>(() => new Set());
   const respondingTxRef = useRef<Set<string>>(new Set());
+
+  const threadsRef = useRef(threads);
+  const expandedStackRef = useRef(expandedStack);
+  useEffect(() => {
+    gameRef.current = game;
+    threadsRef.current = threads;
+    expandedStackRef.current = expandedStack;
+  }, [game, threads, expandedStack]);
+
+  const isCompactViewport = useMediaQuery("(max-width: 768px), (max-height: 600px)", false);
+  const maxOpenPanels = isCompactViewport ? 1 : 2;
 
   const knownTxIdsRef = useRef<Set<string>>(new Set());
   const seenRef = useRef<ChatSeenSnapshot>(loadChatSeen(game.roomId, me.id));
@@ -93,9 +108,6 @@ export const PlayerChatSystem: React.FC<{
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const draftsRef = useRef<Record<string, ComposerDraft>>({});
-  const activeComposerPeerRef = useRef<string | null>(null);
-  const composerImeActiveRef = useRef(false);
-  const deferredDockWorkRef = useRef<(() => void)[]>([]);
   const txMergeRef = useRef<Map<string, Transaction>>(new Map());
   const [playerTxMerged, setPlayerTxMerged] = useState<Transaction[]>([]);
   const [txLogTotal, setTxLogTotal] = useState(0);
@@ -108,6 +120,8 @@ export const PlayerChatSystem: React.FC<{
   const attentionFlashTimerRef = useRef<number | null>(null);
   const previewHintTimerRef = useRef<number | null>(null);
   const inboxNotifyFlashTimerRef = useRef<number | null>(null);
+  const closeTimersRef = useRef<Map<string, number>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
   const [seenRevision, setSeenRevision] = useState(0);
 
   const handleInspectTag = useCallback((tag: EquippedTagView, ownerName: string) => {
@@ -134,14 +148,10 @@ export const PlayerChatSystem: React.FC<{
   );
 
   const maxWealth = useMemo(
-    () => playerAvailableWealth(gameRef.current, me),
+    () => playerAvailableWealth(game, me),
     [
-      me.id,
-      me.wealth,
-      me.ready,
-      game.auctionHighBidderId,
-      game.auctionCurrentBid,
-      game.transactions,
+      game,
+      me,
       playerTxMerged.length,
     ]
   );
@@ -213,14 +223,6 @@ export const PlayerChatSystem: React.FC<{
 
   const hasExpandedPanel = useMemo(() => Object.values(threads).some((t) => t.expanded), [threads]);
 
-  const hasExpandedPeerPanel = useMemo(
-    () =>
-      Object.entries(threads).some(
-        ([id, t]) => t.expanded && t.threadKind !== "group" && !isGroupThreadId(id)
-      ),
-    [threads]
-  );
-
   const dockSummary = useMemo(
     () => summarizeDockAttention(peerPlayers, threads, myTransactions, me.id, seenRef.current),
     [peerPlayers, threads, myTransactions, me.id, seenRevision]
@@ -239,6 +241,66 @@ export const PlayerChatSystem: React.FC<{
     }, ATTENTION_FLASH_MS);
   }, []);
 
+  const clearAllAnimationTimers = useCallback(() => {
+    for (const timer of closeTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    closeTimersRef.current.clear();
+    if (highlightTimerRef.current != null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelCloseAnimation = useCallback((threadId: string) => {
+    const existingTimer = closeTimersRef.current.get(threadId);
+    if (existingTimer != null) {
+      window.clearTimeout(existingTimer);
+      closeTimersRef.current.delete(threadId);
+    }
+    setClosingIds((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+  }, []);
+
+  const scheduleCloseAnimation = useCallback((ids: string[], snapshotBeforeClose: string[]) => {
+    if (ids.length === 0) return;
+    setClosingSnapshot(snapshotBeforeClose);
+    setClosingIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    for (const id of ids) {
+      const prevTimer = closeTimersRef.current.get(id);
+      if (prevTimer != null) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        closeTimersRef.current.delete(id);
+        setClosingIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }, PANEL_CLOSE_ANIM_MS);
+      closeTimersRef.current.set(id, timer);
+    }
+  }, []);
+
+  const triggerHighlight = useCallback((threadId: string) => {
+    setHighlightedId(threadId);
+    if (highlightTimerRef.current != null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId(null);
+      highlightTimerRef.current = null;
+    }, PANEL_HIGHLIGHT_MS);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (attentionFlashTimerRef.current != null) {
@@ -250,8 +312,9 @@ export const PlayerChatSystem: React.FC<{
       if (inboxNotifyFlashTimerRef.current != null) {
         window.clearTimeout(inboxNotifyFlashTimerRef.current);
       }
+      clearAllAnimationTimers();
     };
-  }, []);
+  }, [clearAllAnimationTimers]);
 
   useEffect(() => {
     const onPlayerNotify = (
@@ -295,6 +358,37 @@ export const PlayerChatSystem: React.FC<{
     [game.roomId, me.id]
   );
 
+  const markIdsSeen = useCallback(
+    (ids: string[], snapshotThreads: Record<string, ChatThread>) => {
+      if (ids.length === 0) return;
+      const groupMsgIds: string[] = [];
+      const peerSet = new Set<string>();
+      for (const id of ids) {
+        if (isGroupThreadId(id)) {
+          const t = snapshotThreads[id];
+          if (t?.messages.length) {
+            for (const m of t.messages) groupMsgIds.push(m.id);
+          }
+        } else {
+          peerSet.add(id);
+        }
+      }
+      let next = seenRef.current;
+      if (groupMsgIds.length > 0) {
+        next = markGroupMessagesSeen(next, groupMsgIds);
+      }
+      if (peerSet.size > 0) {
+        const peerTxs = myTransactions.filter((t) => {
+          const peer = t.fromId === me.id ? t.toId : t.fromId;
+          return peerSet.has(peer);
+        });
+        next = markTransactionsSeen(next, peerTxs);
+      }
+      if (next !== seenRef.current) persistSeen(next);
+    },
+    [myTransactions, me.id, persistSeen]
+  );
+
   // 新一局：服务端会清空交易与群消息，但「全场」频道 id 固定复用，
   // 必须同时清掉本地线程，避免上一局聊天残留在新一局。
   const sessionKeyRef = useRef(game.sessionId ?? "");
@@ -302,6 +396,7 @@ export const PlayerChatSystem: React.FC<{
     const nextKey = game.sessionId ?? "";
     if (sessionKeyRef.current === nextKey) return;
     sessionKeyRef.current = nextKey;
+    clearAllAnimationTimers();
     setThreads((prev) => {
       let next = prev;
       for (const key of Object.keys(next)) {
@@ -311,34 +406,27 @@ export const PlayerChatSystem: React.FC<{
       return next;
     });
     setExpandedStack([]);
-    setCollapsedRecency([]);
+    setClosingIds(new Set());
+    setClosingSnapshot([]);
+    setHighlightedId(null);
     persistSeen({});
-  }, [game.sessionId, persistSeen]);
-
-  const markPeerSeenFromTxs = useCallback(
-    (peerId: string) => {
-      const txs = myTransactions.filter((t) => {
-        const peer = t.fromId === me.id ? t.toId : t.fromId;
-        return peer === peerId;
-      });
-      const next = markTransactionsSeen(seenRef.current, txs);
-      if (next !== seenRef.current) persistSeen(next);
-    },
-    [myTransactions, persistSeen, me.id]
-  );
+  }, [game.sessionId, persistSeen, clearAllAnimationTimers]);
 
   const collapseAllExpanded = useCallback(() => {
+    const currentlyExpanded = Object.keys(threadsRef.current).filter(
+      (id) => threadsRef.current[id]?.expanded
+    );
+    if (currentlyExpanded.length === 0) {
+      setExpandedStack([]);
+      return;
+    }
+    const snapshot = [...expandedStackRef.current].reverse();
+    markIdsSeen(currentlyExpanded, threadsRef.current);
     setThreads((prev) => {
       let changed = false;
       const next: Record<string, ChatThread> = { ...prev };
-      for (const id of Object.keys(next)) {
-        if (next[id].expanded) {
-          if (isGroupThreadId(id)) {
-            const ids = next[id].messages.map((m) => m.id);
-            persistSeen(markGroupMessagesSeen(seenRef.current, ids));
-          } else {
-            markPeerSeenFromTxs(id);
-          }
+      for (const id of currentlyExpanded) {
+        if (next[id]?.expanded) {
           changed = true;
           next[id] = { ...next[id], expanded: false };
         }
@@ -346,7 +434,8 @@ export const PlayerChatSystem: React.FC<{
       return changed ? next : prev;
     });
     setExpandedStack([]);
-  }, [markPeerSeenFromTxs, persistSeen]);
+    scheduleCloseAnimation(currentlyExpanded, snapshot);
+  }, [markIdsSeen, scheduleCloseAnimation]);
 
   useEffect(() => {
     if (!hasExpandedPanel) return;
@@ -363,21 +452,20 @@ export const PlayerChatSystem: React.FC<{
   }, [hasExpandedPanel, collapseAllExpanded]);
 
   useEffect(() => {
+    clearAllAnimationTimers();
     seenRef.current = loadChatSeen(game.roomId, me.id);
     knownTxIdsRef.current = new Set();
     pendingOutRef.current.clear();
     respondingTxRef.current.clear();
     draftsRef.current = {};
-    activeComposerPeerRef.current = null;
-    composerImeActiveRef.current = false;
     setRespondingTxIds(new Set());
     setThreads({});
     setExpandedStack([]);
-    setCollapsedRecency([]);
-  }, [game.roomId, me.id]);
+    setClosingIds(new Set());
+    setHighlightedId(null);
+  }, [game.roomId, me.id, clearAllAnimationTimers]);
 
   useEffect(() => {
-    const peerIds = peerPlayers.map((p) => p.id);
     setThreads((prev) => {
       let next = prev;
       for (const p of peerPlayers) {
@@ -399,7 +487,6 @@ export const PlayerChatSystem: React.FC<{
       }
       return next;
     });
-    setCollapsedRecency((order) => mergePeerListIntoRecency(order, peerIds));
   }, [peerPlayers]);
 
   const myChatGroups = useMemo(() => {
@@ -413,117 +500,100 @@ export const PlayerChatSystem: React.FC<{
     [myChatGroups]
   );
 
-  const groupDockOrder = useMemo(() => {
-    if (!PLAYER_GROUP_CHAT_ENABLED) return [];
-    const groups = myChatGroups;
-    const lastByGroup = new Map<string, number>();
-    for (const m of game.groupMessages ?? []) {
-      if (!groups.some((g) => g.id === m.groupId)) continue;
-      lastByGroup.set(m.groupId, Math.max(lastByGroup.get(m.groupId) ?? 0, m.timestamp));
-    }
-    const byRecency = [...groups].sort(
-      (a, b) =>
-        (lastByGroup.get(b.id) ?? b.createdAt) - (lastByGroup.get(a.id) ?? a.createdAt) ||
-        a.id.localeCompare(b.id)
-    );
-    // 「全场」频道固定排在群聊区最前，便于新玩家找到。
-    const publicGroups = byRecency.filter((g) => g.kind === "public");
-    const customGroups = byRecency.filter((g) => g.kind !== "public");
-    return [...publicGroups, ...customGroups].map((g) => groupThreadId(g.id));
-  }, [myChatGroups, game.groupMessages]);
-
-  const dockIds = useMemo(
-    () => [...groupDockOrder, ...peerPlayers.map((p) => p.id)],
-    [groupDockOrder, peerPlayers]
+  // 右侧头像栏严格锁死位置：群聊按固定规则（全场置顶 + 创建时间升序），私聊按开局玩家顺序
+  const railGroupIds = useMemo(
+    () => (PLAYER_GROUP_CHAT_ENABLED ? buildStableGroupThreadIds(myChatGroups) : []),
+    [myChatGroups]
   );
 
-  const displayOrder = useMemo(() => {
-    const raw = buildDisplayOrder(dockIds, expandedStack, collapsedRecency, (id) => threads[id]?.expanded === true);
-    const expandedIds = raw.filter((id) => threads[id]?.expanded === true);
-    const collapsedIds = raw.filter((id) => !threads[id]?.expanded);
-    const peerCollapsed = collapsedIds.filter((id) => !isGroupThreadId(id));
-    const groupCollapsed = collapsedIds.filter((id) => isGroupThreadId(id));
-    const sortedPeers = sortCollapsedPeerIds(
-      peerCollapsed,
-      threads,
-      myTransactions,
-      me.id,
-      collapsedRecency
-    );
-    return [...expandedIds, ...sortedPeers, ...groupCollapsed];
-  }, [dockIds, expandedStack, collapsedRecency, threads, myTransactions, me.id]);
+  const railPeerIds = useMemo(() => peerPlayers.map((p) => p.id), [peerPlayers]);
 
-  const flushDeferredDockWork = useCallback(() => {
-    if (composerImeActiveRef.current) return;
-    const queue = deferredDockWorkRef.current.splice(0);
-    for (const fn of queue) fn();
-  }, []);
-
-  const bumpCollapsedOnly = useCallback((peerId: string) => {
-    const run = () => setCollapsedRecency((order) => bumpCollapsedRecency(order, peerId));
-    if (activeComposerPeerRef.current) {
-      deferredDockWorkRef.current.push(run);
-      return;
-    }
-    run();
-  }, []);
-
-  const activateThread = useCallback(
-    (
-      playerId: string,
-      playerName: string,
-      patch: {
-        messages?: ChatMessage[];
-        expanded?: boolean;
-        bumpUnread?: boolean;
+  useEffect(() => {
+    const capRes = enforceOpenCap(expandedStackRef.current, [], maxOpenPanels);
+    if (capRes.evictedIds.length === 0) return;
+    markIdsSeen(capRes.evictedIds, threadsRef.current);
+    setThreads((prev) => {
+      let next = prev;
+      for (const eid of capRes.evictedIds) {
+        const t = next[eid];
+        if (t?.expanded) {
+          if (next === prev) next = { ...prev };
+          next[eid] = { ...t, expanded: false };
+        }
       }
-    ) => {
-      setThreads((prev) => {
-        const existing = prev[playerId];
-        const expanded = patch.expanded ?? existing?.expanded ?? false;
-        const bump = patch.bumpUnread ?? false;
-        const unread = expanded ? 0 : (existing?.unread ?? 0) + (bump ? 1 : 0);
+      return next;
+    });
+    setExpandedStack(capRes.expandedStack);
+  }, [maxOpenPanels, markIdsSeen]);
 
-        return {
-          ...prev,
-          [playerId]: {
-            playerId,
-            playerName,
-            messages: patch.messages ?? existing?.messages ?? [],
-            expanded,
-            unread,
-            threadKind: existing?.threadKind ?? (isGroupThreadId(playerId) ? "group" : "peer"),
+  const openPanel = useCallback(
+    (targetId: string, overrideName?: string) => {
+      cancelCloseAnimation(targetId);
+      const { expandedStack: nextStack, evictedIds } = openThreadWithCap(
+        expandedStackRef.current,
+        [],
+        targetId,
+        maxOpenPanels
+      );
+
+      markIdsSeen([targetId, ...evictedIds], threadsRef.current);
+      setThreads((prev) => {
+        const existing = prev[targetId];
+        let next = prev;
+        if (!existing || !existing.expanded || existing.unread !== 0 || (overrideName && existing.playerName !== overrideName)) {
+          next = { ...prev };
+          next[targetId] = {
+            playerId: targetId,
+            playerName: overrideName ?? existing?.playerName ?? targetId,
+            messages: existing?.messages ?? [],
+            expanded: true,
+            unread: 0,
+            threadKind: existing?.threadKind ?? (isGroupThreadId(targetId) ? "group" : "peer"),
             groupId: existing?.groupId,
             groupKind: existing?.groupKind,
             ownerId: existing?.ownerId,
-          },
+          };
+        }
+        for (const eid of evictedIds) {
+          const evicted = next[eid];
+          if (evicted?.expanded) {
+            if (next === prev) next = { ...prev };
+            next[eid] = { ...evicted, expanded: false };
+          }
+        }
+        return next;
+      });
+      setExpandedStack(nextStack);
+      triggerHighlight(targetId);
+    },
+    [cancelCloseAnimation, maxOpenPanels, markIdsSeen, triggerHighlight]
+  );
+
+  const collapsePanel = useCallback(
+    (targetId: string) => {
+      const existing = threadsRef.current[targetId];
+      if (!existing?.expanded) return;
+      const snapshot = [...expandedStackRef.current].reverse();
+      markIdsSeen([targetId], threadsRef.current);
+      setThreads((prev) => {
+        const t = prev[targetId];
+        if (!t?.expanded) return prev;
+        return {
+          ...prev,
+          [targetId]: { ...t, expanded: false },
         };
       });
-
-      if (patch.expanded === true) {
-        if (isGroupThreadId(playerId)) {
-          setThreads((prev) => {
-            const t = prev[playerId];
-            if (!t?.messages.length) return prev;
-            persistSeen(markGroupMessagesSeen(seenRef.current, t.messages.map((m) => m.id)));
-            return prev;
-          });
-        } else {
-          markPeerSeenFromTxs(playerId);
-        }
-        setExpandedStack((stack) => promoteExpandedStack(stack, playerId));
-      } else if (patch.expanded === false) {
-        setExpandedStack((stack) => removeFromExpandedStack(stack, playerId));
-      }
+      setExpandedStack((stack) => closeThreadFromStack(stack, targetId));
+      scheduleCloseAnimation([targetId], snapshot);
     },
-    [markPeerSeenFromTxs, persistSeen]
+    [markIdsSeen, scheduleCloseAnimation]
   );
 
   const openLatestAttention = useCallback(() => {
     const latest = pickLatestDockAction(peerPlayers, myTransactions, me.id, seenRef.current);
     if (!latest) return;
-    activateThread(latest.peerId, latest.peerName, { expanded: true, bumpUnread: false });
-  }, [peerPlayers, myTransactions, me.id, activateThread]);
+    openPanel(latest.peerId, latest.peerName);
+  }, [peerPlayers, myTransactions, me.id, openPanel]);
 
   useEffect(() => {
     if (!PLAYER_GROUP_CHAT_ENABLED) {
@@ -537,13 +607,12 @@ export const PlayerChatSystem: React.FC<{
         return next;
       });
       setExpandedStack((stack) => stack.filter((id) => !isGroupThreadId(id)));
-      setCollapsedRecency((order) => order.filter((id) => !isGroupThreadId(id)));
       return;
     }
     const groups = myChatGroups;
     const groupMsgs = (game.groupMessages ?? []).filter((m) => groups.some((g) => g.id === m.groupId));
     const threadIds = groups.map((g) => groupThreadId(g.id));
-    const mergeFx = { seenIds: [] as string[], bumpThreads: [] as string[] };
+    const mergeFx = { seenIds: [] as string[], pulseThreads: [] as string[] };
 
     setThreads((prev) => {
       let next = prev;
@@ -594,7 +663,7 @@ export const PlayerChatSystem: React.FC<{
         if (next === prev) next = { ...prev };
         next[tid] = thread;
         if (effects.seenIds.length) mergeFx.seenIds.push(...effects.seenIds);
-        if (effects.bumpUnread && !effects.wasExpanded) mergeFx.bumpThreads.push(tid);
+        if (effects.bumpUnread && !effects.wasExpanded) mergeFx.pulseThreads.push(tid);
         if (gm.clientTempId && gm.fromId === me.id) {
           pendingOutRef.current.delete(gm.clientTempId);
         }
@@ -602,20 +671,16 @@ export const PlayerChatSystem: React.FC<{
       return next;
     });
 
-    setCollapsedRecency((order) => mergePeerListIntoRecency(order, threadIds));
-
-    const validGroupThreadIds = new Set(threadIds);
-    setExpandedStack((stack) =>
-      stack.filter((id) => !isGroupThreadId(id) || validGroupThreadIds.has(id))
-    );
+    const validIds = new Set([...threadIds, ...peerPlayers.map((p) => p.id)]);
+    setExpandedStack((stack) => pruneThreadIdLists(stack, validIds));
 
     if (mergeFx.seenIds.length) {
       persistSeen(markGroupMessagesSeen(seenRef.current, mergeFx.seenIds));
     }
-    for (const tid of mergeFx.bumpThreads) {
-      bumpCollapsedOnly(tid);
+    if (mergeFx.pulseThreads.length) {
+      pulsePeerAttention(mergeFx.pulseThreads[mergeFx.pulseThreads.length - 1]);
     }
-  }, [myChatGroups, game.groupMessages, me.id, bumpCollapsedOnly, persistSeen]);
+  }, [myChatGroups, game.groupMessages, me.id, peerPlayers, persistSeen, pulsePeerAttention]);
 
   const knownCustomGroupIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -629,12 +694,13 @@ export const PlayerChatSystem: React.FC<{
       if (g.kind !== "custom" || g.createdById !== me.id) continue;
       if (knownCustomGroupIdsRef.current.has(g.id)) continue;
       knownCustomGroupIdsRef.current.add(g.id);
-      activateThread(groupThreadId(g.id), g.name, { expanded: true });
+      openPanel(groupThreadId(g.id), g.name);
     }
-  }, [myCustomChatGroups, me.id, activateThread]);
+  }, [myCustomChatGroups, me.id, openPanel]);
 
   const appendOptimisticGroup = useCallback(
     (threadId: string, groupName: string, text: string, clientTempId: string) => {
+      cancelCloseAnimation(threadId);
       const msg: ChatMessage = {
         id: clientTempId,
         clientTempId,
@@ -646,9 +712,18 @@ export const PlayerChatSystem: React.FC<{
         peerId: parseGroupThreadId(threadId) ?? undefined,
       };
       pendingOutRef.current.set(clientTempId, { peerId: threadId, sentAt: Date.now() });
+      const { expandedStack: nextStack, evictedIds } = openThreadWithCap(
+        expandedStackRef.current,
+        [],
+        threadId,
+        maxOpenPanels
+      );
+      if (evictedIds.length > 0) {
+        markIdsSeen(evictedIds, threadsRef.current);
+      }
       setThreads((prev) => {
         const existing = prev[threadId];
-        return {
+        const next: Record<string, ChatThread> = {
           ...prev,
           [threadId]: {
             playerId: threadId,
@@ -662,10 +737,14 @@ export const PlayerChatSystem: React.FC<{
             ownerId: existing?.ownerId,
           },
         };
+        for (const eid of evictedIds) {
+          if (next[eid]?.expanded) next[eid] = { ...next[eid], expanded: false };
+        }
+        return next;
       });
-      setExpandedStack((stack) => promoteExpandedStack(stack, threadId));
+      setExpandedStack(nextStack);
     },
-    []
+    [cancelCloseAnimation, maxOpenPanels, markIdsSeen]
   );
 
   const ingestServerTx = useCallback(
@@ -739,21 +818,30 @@ export const PlayerChatSystem: React.FC<{
         persistSeen(markTransactionsSeen(seenRef.current, [ingestMeta.seenMark]));
       }
 
-      if (!ingestMeta.wasExpanded) {
-        bumpCollapsedOnly(peerId);
-        if (ingestMeta.bumpUnread) pulsePeerAttention(peerId);
+      if (!ingestMeta.wasExpanded && ingestMeta.bumpUnread) {
+        pulsePeerAttention(peerId);
       }
     },
-    [me.id, bumpCollapsedOnly, persistSeen, pulsePeerAttention]
+    [me.id, persistSeen, pulsePeerAttention]
   );
 
   const appendOptimisticOut = useCallback(
     (peerId: string, peerName: string, amount: number, note: string, clientTempId: string) => {
+      cancelCloseAnimation(peerId);
       const msg = optimisticMessage(peerId, amount, note, clientTempId);
       pendingOutRef.current.set(clientTempId, { peerId, sentAt: Date.now() });
+      const { expandedStack: nextStack, evictedIds } = openThreadWithCap(
+        expandedStackRef.current,
+        [],
+        peerId,
+        maxOpenPanels
+      );
+      if (evictedIds.length > 0) {
+        markIdsSeen(evictedIds, threadsRef.current);
+      }
       setThreads((prev) => {
         const existing = prev[peerId];
-        return {
+        const next: Record<string, ChatThread> = {
           ...prev,
           [peerId]: {
             playerId: peerId,
@@ -763,10 +851,14 @@ export const PlayerChatSystem: React.FC<{
             unread: 0,
           },
         };
+        for (const eid of evictedIds) {
+          if (next[eid]?.expanded) next[eid] = { ...next[eid], expanded: false };
+        }
+        return next;
       });
-      setExpandedStack((stack) => promoteExpandedStack(stack, peerId));
+      setExpandedStack(nextStack);
     },
-    []
+    [cancelCloseAnimation, maxOpenPanels, markIdsSeen]
   );
 
   const markOptimisticFailed = useCallback((clientTempId: string) => {
@@ -831,7 +923,7 @@ export const PlayerChatSystem: React.FC<{
       }
 
       const peerId = tx.fromId === me.id ? tx.toId : tx.fromId;
-      let shouldBumpCollapsed = false;
+      let shouldPulseCollapsed = false;
       setThreads((prev) => {
         const thread = prev[peerId];
         if (!thread) return prev;
@@ -885,7 +977,7 @@ export const PlayerChatSystem: React.FC<{
             setSeenRevision((v) => v + 1);
           }
         } else if (unreadBump) {
-          shouldBumpCollapsed = true;
+          shouldPulseCollapsed = true;
         }
 
         return {
@@ -893,12 +985,11 @@ export const PlayerChatSystem: React.FC<{
           [peerId]: { ...thread, messages: sortMessages(messages), unread },
         };
       });
-      if (shouldBumpCollapsed) {
-        bumpCollapsedOnly(peerId);
+      if (shouldPulseCollapsed) {
         pulsePeerAttention(peerId);
       }
     }
-  }, [myTransactions, ingestServerTx, me.id, game.roomId, bumpCollapsedOnly, pulsePeerAttention]);
+  }, [myTransactions, ingestServerTx, me.id, game.roomId, pulsePeerAttention]);
 
   const handleRespond = useCallback(
     (txId: string, accept: boolean) => {
@@ -911,10 +1002,20 @@ export const PlayerChatSystem: React.FC<{
       setRespondingTxIds(new Set(respondingTxRef.current));
 
       const peerId = tx.fromId;
+      cancelCloseAnimation(peerId);
+      const { expandedStack: nextStack, evictedIds } = openThreadWithCap(
+        expandedStackRef.current,
+        [],
+        peerId,
+        maxOpenPanels
+      );
+      if (evictedIds.length > 0) {
+        markIdsSeen(evictedIds, threadsRef.current);
+      }
       setThreads((prev) => {
         const t = prev[peerId];
         if (!t) return prev;
-        return {
+        const next: Record<string, ChatThread> = {
           ...prev,
           [peerId]: {
             ...t,
@@ -927,15 +1028,19 @@ export const PlayerChatSystem: React.FC<{
             ),
           },
         };
+        for (const eid of evictedIds) {
+          if (next[eid]?.expanded) next[eid] = { ...next[eid], expanded: false };
+        }
+        return next;
       });
       const nextSeen = markTransactionsSeen(seenRef.current, [
         { id: txId, status: accept ? "accepted" : "rejected" },
       ]);
       persistSeen(nextSeen);
-      setExpandedStack((stack) => promoteExpandedStack(stack, peerId));
+      setExpandedStack(nextStack);
       socket.emit("respondTransaction", { txId, accept });
     },
-    [me.id, myTransactions, persistSeen, readOnly]
+    [me.id, myTransactions, persistSeen, readOnly, cancelCloseAnimation, maxOpenPanels, markIdsSeen]
   );
 
   const sendToPeer = useCallback(
@@ -975,7 +1080,14 @@ export const PlayerChatSystem: React.FC<{
   );
 
   const sendGroupMessageRef = useRef(sendGroupMessage);
-  sendGroupMessageRef.current = sendGroupMessage;
+  const sendToPeerRef = useRef(sendToPeer);
+  const handleRespondRef = useRef(handleRespond);
+  useEffect(() => {
+    sendGroupMessageRef.current = sendGroupMessage;
+    sendToPeerRef.current = sendToPeer;
+    handleRespondRef.current = handleRespond;
+  }, [sendGroupMessage, sendToPeer, handleRespond]);
+
   const onSendGroupStable = useCallback(
     (threadId: string, text: string) => sendGroupMessageRef.current(threadId, text),
     []
@@ -992,60 +1104,50 @@ export const PlayerChatSystem: React.FC<{
     socket.emit("leaveChatGroup", { groupId });
   }, []);
 
-  const sendToPeerRef = useRef(sendToPeer);
-  sendToPeerRef.current = sendToPeer;
   const onSendStable = useCallback(
     (peerId: string, peerName: string, amount: number, note: string) =>
       sendToPeerRef.current(peerId, peerName, amount, note),
     []
   );
 
-  const handleRespondRef = useRef(handleRespond);
-  handleRespondRef.current = handleRespond;
   const onRespondStable = useCallback((txId: string, accept: boolean) => {
     handleRespondRef.current(txId, accept);
   }, []);
 
-  const onComposerFocus = useCallback((peerId: string) => {
-    activeComposerPeerRef.current = peerId;
-  }, []);
+  const onComposerFocus = useCallback(() => {}, []);
 
-  const onComposerImeChange = useCallback((active: boolean) => {
-    composerImeActiveRef.current = active;
-    if (!active) flushDeferredDockWork();
-  }, [flushDeferredDockWork]);
+  const onComposerImeChange = useCallback(() => {}, []);
 
-  const onComposerBlur = useCallback(
-    (peerId: string) => {
-      if (activeComposerPeerRef.current === peerId) {
-        activeComposerPeerRef.current = null;
-      }
-      flushDeferredDockWork();
-    },
-    [flushDeferredDockWork]
-  );
+  const onComposerBlur = useCallback(() => {}, []);
 
   const respondingTxKey = useMemo(
     () => [...respondingTxIds].sort().join(","),
     [respondingTxIds]
   );
 
-  const collapseHandlersRef = useRef<Record<string, { name: string; fn: () => void }>>({});
-  const getCollapseHandler = useCallback(
-    (playerId: string, playerName: string) => {
-      const cached = collapseHandlersRef.current[playerId];
-      if (!cached || cached.name !== playerName) {
-        collapseHandlersRef.current[playerId] = {
-          name: playerName,
-          fn: () => activateThread(playerId, playerName, { expanded: false }),
-        };
-      }
-      return collapseHandlersRef.current[playerId].fn;
-    },
-    [activateThread]
+  const collapseHandlersById = useMemo(() => {
+    const map: Record<string, () => void> = {};
+    for (const id of railGroupIds) {
+      map[id] = () => collapsePanel(id);
+    }
+    for (const id of railPeerIds) {
+      map[id] = () => collapsePanel(id);
+    }
+    return map;
+  }, [railGroupIds, railPeerIds, collapsePanel]);
+
+  const visiblePanelSlots = useMemo(
+    () =>
+      buildVisiblePanelSlots(expandedStack, closingIds, closingSnapshot).filter((id) =>
+        Boolean(threads[id])
+      ),
+    [expandedStack, closingIds, closingSnapshot, threads]
   );
 
-  const showInboxHeader = dockSummary.totalAttention > 0 && !hasExpandedPeerPanel;
+  const activeExpandedCount = expandedStack.filter((id) => threads[id]?.expanded).length;
+  const hasVisibleStage = visiblePanelSlots.length > 0;
+
+  const showInboxHeader = dockSummary.totalAttention > 0 && !hasExpandedPanel && !hasVisibleStage;
   const inboxPreview =
     dockPreviewHint ??
     (dockSummary.latestAction
@@ -1053,156 +1155,117 @@ export const PlayerChatSystem: React.FC<{
       : null);
   const inboxBadgeLabel = formatBadge(dockSummary.totalAttention);
 
-  const dockExpanded = displayOrder.some((id) => threads[id]?.expanded);
+  const renderPanelContent = (playerId: string, thread: ChatThread) => {
+    if (thread.threadKind === "group" || isGroupThreadId(playerId)) {
+      const chatGroup = thread.groupId
+        ? game.chatGroups?.find((g) => g.id === thread.groupId)
+        : undefined;
+      const memberIds = chatGroup?.memberIds ?? [];
+      const members: GroupMemberView[] = (
+        thread.groupKind === "public" && memberIds.length === 0
+          ? game.players
+          : memberIds
+              .map((id) => game.players.find((p) => p.id === id))
+              .filter((p): p is Player => Boolean(p))
+      ).map((p) => ({
+        id: p.id,
+        name: p.name,
+        isMe: p.id === me.id,
+        isAI: isAiPlayer(p),
+        connected: p.connected,
+        equippedTag: p.equippedTag ?? null,
+      }));
+      return (
+        <GroupChatPanel
+          thread={thread}
+          members={members}
+          displayMessages={thread.messages}
+          draftsRef={draftsRef}
+          aiChatStatuses={
+            thread.groupId ? game.aiChatStatuses?.[`group:${thread.groupId}`] : undefined
+          }
+          tagImages={tagImages}
+          onInspectTag={handleInspectTag}
+          onCollapse={collapseHandlersById[playerId] ?? (() => collapsePanel(playerId))}
+          onLeaveGroup={
+            thread.groupKind === "custom" && thread.groupId
+              ? () => handleLeaveGroup(thread.groupId)
+              : undefined
+          }
+          onSend={onSendGroupStable}
+          onComposerFocus={onComposerFocus}
+          onComposerBlur={onComposerBlur}
+          readOnly={readOnly}
+        />
+      );
+    }
+
+    const peerPlayer = game.players.find((p) => p.id === playerId);
+    return (
+      <ExpandedChatDockPanel
+        playerId={playerId}
+        thread={thread}
+        myId={me.id}
+        myTransactions={myTransactions}
+        respondingTxKey={respondingTxKey}
+        maxWealth={maxWealth}
+        draftsRef={draftsRef}
+        hasMoreOlder={showLoadOlderTx}
+        loadingOlder={txLoadingOlder}
+        onLoadOlder={loadOlderTransactions}
+        onCollapse={collapseHandlersById[playerId] ?? (() => collapsePanel(playerId))}
+        onRespond={onRespondStable}
+        onSend={onSendStable}
+        onComposerFocus={onComposerFocus}
+        onComposerBlur={onComposerBlur}
+        onComposerImeChange={onComposerImeChange}
+        aiChatStatuses={game.aiChatStatuses?.[`peer:${playerId}`]}
+        peerEquippedTag={peerPlayer?.equippedTag ?? null}
+        tagImages={tagImages}
+        onInspectTag={handleInspectTag}
+        readOnly={readOnly}
+      />
+    );
+  };
 
   return (
     <div
       ref={dockRef}
-      className={`player-chat-dock${dockExpanded ? " player-chat-dock--expanded" : ""}`}
+      className={`player-chat-dock${hasVisibleStage ? " player-chat-dock--expanded" : ""}${
+        isCompactViewport ? " player-chat-dock--compact" : ""
+      }`}
       aria-label={PLAYER_GROUP_CHAT_ENABLED ? "玩家私信、转账与群聊" : "玩家私信与转账"}
     >
-      {PLAYER_GROUP_CHAT_ENABLED && !readOnly && (
-        <button
-          type="button"
-          className={`player-chat-minibar player-chat-minibar--action${
-            myCustomChatGroups.length === 0 ? " player-chat-minibar--create-group" : ""
-          }`}
-          title={myCustomChatGroups.length === 0 ? "建群聊（当前无群）" : "再建群聊"}
-          aria-label={myCustomChatGroups.length === 0 ? "建群聊，当前无群" : "再建群聊"}
-          onClick={() => setCreateGroupOpen(true)}
+      {hasVisibleStage && (
+        <div
+          className={`player-chat-stage${
+            activeExpandedCount >= 2 ? " player-chat-stage--dual" : " player-chat-stage--single"
+          }${activeExpandedCount === 0 ? " player-chat-stage--closing" : ""}`}
         >
-          <span className="player-chat-avatar player-chat-avatar--label">
-            {myCustomChatGroups.length === 0 ? "建群" : "+群"}
-          </span>
-        </button>
+          <div className="player-chat-stage-panels">
+            {visiblePanelSlots.map((id) => {
+              const thread = threads[id];
+              if (!thread) return null;
+              if (!PLAYER_GROUP_CHAT_ENABLED && (thread.threadKind === "group" || isGroupThreadId(id))) {
+                return null;
+              }
+              const isClosing = closingIds.has(id) && !thread.expanded;
+              const isHighlighted = highlightedId === id;
+              return (
+                <div
+                  key={id}
+                  className={`player-chat-panel-slot${isClosing ? " is-closing" : " is-open"}${
+                    isHighlighted ? " is-highlighted" : ""
+                  }`}
+                >
+                  {renderPanelContent(id, thread)}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
-      {displayOrder.map((playerId) => {
-        const thread = threads[playerId];
-        if (!thread) return null;
-        if (!PLAYER_GROUP_CHAT_ENABLED && (thread.threadKind === "group" || isGroupThreadId(playerId))) {
-          return null;
-        }
 
-        if (thread.expanded) {
-          if (thread.threadKind === "group" || isGroupThreadId(playerId)) {
-            const chatGroup = thread.groupId
-              ? game.chatGroups?.find((g) => g.id === thread.groupId)
-              : undefined;
-            const memberIds = chatGroup?.memberIds ?? [];
-            const members: GroupMemberView[] = (
-              thread.groupKind === "public" && memberIds.length === 0
-                ? game.players
-                : memberIds
-                    .map((id) => game.players.find((p) => p.id === id))
-                    .filter((p): p is Player => Boolean(p))
-            ).map((p) => ({
-              id: p.id,
-              name: p.name,
-              isMe: p.id === me.id,
-              isAI: isAiPlayer(p),
-              connected: p.connected,
-              equippedTag: p.equippedTag ?? null,
-            }));
-            return (
-              <GroupChatPanel
-                key={playerId}
-                thread={thread}
-                members={members}
-                displayMessages={thread.messages}
-                draftsRef={draftsRef}
-                aiChatStatuses={
-                  thread.groupId ? game.aiChatStatuses?.[`group:${thread.groupId}`] : undefined
-                }
-                tagImages={tagImages}
-                onInspectTag={handleInspectTag}
-                onCollapse={getCollapseHandler(playerId, thread.playerName)}
-                onLeaveGroup={
-                  thread.groupKind === "custom" && thread.groupId
-                    ? () => handleLeaveGroup(thread.groupId)
-                    : undefined
-                }
-                onSend={onSendGroupStable}
-                onComposerFocus={onComposerFocus}
-                onComposerBlur={onComposerBlur}
-                readOnly={readOnly}
-              />
-            );
-          }
-          const peerPlayer = game.players.find((p) => p.id === playerId);
-          return (
-            <ExpandedChatDockPanel
-              key={playerId}
-              playerId={playerId}
-              thread={thread}
-              myId={me.id}
-              myTransactions={myTransactions}
-              respondingTxKey={respondingTxKey}
-              maxWealth={maxWealth}
-              draftsRef={draftsRef}
-              hasMoreOlder={showLoadOlderTx}
-              loadingOlder={txLoadingOlder}
-              onLoadOlder={loadOlderTransactions}
-              onCollapse={getCollapseHandler(playerId, thread.playerName)}
-              onRespond={onRespondStable}
-              onSend={onSendStable}
-              onComposerFocus={onComposerFocus}
-              onComposerBlur={onComposerBlur}
-              onComposerImeChange={onComposerImeChange}
-              aiChatStatuses={game.aiChatStatuses?.[`peer:${playerId}`]}
-              peerEquippedTag={peerPlayer?.equippedTag ?? null}
-              tagImages={tagImages}
-              onInspectTag={handleInspectTag}
-              readOnly={readOnly}
-            />
-          );
-        }
-
-        const attention = peerDockAttention(playerId, thread.unread, myTransactions, me.id);
-        const badge = attention.total;
-        const badgeLabel = formatBadge(badge);
-        const minibarClass = [
-          "player-chat-minibar",
-          badge > 0 ? "player-chat-minibar--attention" : "",
-          flashPeerId === playerId ? "player-chat-minibar--flash" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-
-        return (
-          <button
-            key={playerId}
-            type="button"
-            className={minibarClass}
-            title={
-              badge > 0
-                ? `${thread.playerName}（${badgeLabel} 条待查看${attention.pendingTransfers > 0 ? `，含 ${attention.pendingTransfers} 笔待确认转账` : ""}）`
-                : thread.playerName
-            }
-            aria-label={peerMinibarAriaLabel(thread.playerName, attention)}
-            onClick={() =>
-              activateThread(playerId, thread.playerName, { expanded: true, bumpUnread: false })
-            }
-          >
-            <span className="player-chat-avatar player-chat-avatar--label">
-              {thread.threadKind === "group"
-                ? thread.groupKind === "public"
-                  ? "全"
-                  : "群"
-                : thread.playerName.length <= 3
-                  ? thread.playerName
-                  : thread.playerName.slice(0, 2)}
-            </span>
-            {badge > 0 && (
-              <span className="player-chat-badge player-chat-badge--minibar player-chat-badge--attention">
-                {badgeLabel}
-              </span>
-            )}
-            {attention.pendingTransfers > 0 && (
-              <span className="player-chat-minibar__pending-dot" aria-hidden title="有待确认转账" />
-            )}
-          </button>
-        );
-      })}
       {showInboxHeader && (
         <button
           type="button"
@@ -1225,6 +1288,175 @@ export const PlayerChatSystem: React.FC<{
           ) : null}
         </button>
       )}
+
+      <nav
+        className="player-chat-rail"
+        aria-label={PLAYER_GROUP_CHAT_ENABLED ? "群聊与私聊列表" : "玩家私聊列表"}
+      >
+        {PLAYER_GROUP_CHAT_ENABLED && (
+          <>
+            <div className="player-chat-rail-section player-chat-rail-section--group">
+              <div className="player-chat-rail-label" aria-hidden="true">
+                群聊
+              </div>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="player-chat-minibar player-chat-minibar--action player-chat-minibar--create-group"
+                  title={myCustomChatGroups.length === 0 ? "新建群聊" : "再建群聊"}
+                  aria-label={myCustomChatGroups.length === 0 ? "新建群聊" : "再建群聊"}
+                  onClick={() => setCreateGroupOpen(true)}
+                >
+                  <span className="player-chat-avatar player-chat-avatar--create-group">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                      <circle cx="9" cy="7" r="3.5" />
+                      <line x1="19" y1="8" x2="19" y2="14" />
+                      <line x1="16" y1="11" x2="22" y2="11" />
+                    </svg>
+                  </span>
+                </button>
+              )}
+              {railGroupIds.map((gid) => {
+                const thread = threads[gid];
+                if (!thread) return null;
+                const badge = thread.expanded ? 0 : thread.unread;
+                const badgeLabel = formatBadge(badge);
+                const isActive = thread.expanded;
+                const minibarClass = [
+                  "player-chat-minibar",
+                  "player-chat-minibar--group",
+                  isActive ? "is-active" : "",
+                  badge > 0 ? "player-chat-minibar--attention" : "",
+                  flashPeerId === gid ? "player-chat-minibar--flash" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                const shortLabel =
+                  thread.groupKind === "public"
+                    ? "全场"
+                    : thread.playerName.length <= 2
+                      ? thread.playerName
+                      : thread.playerName.slice(0, 2);
+
+                return (
+                  <button
+                    key={gid}
+                    type="button"
+                    className={minibarClass}
+                    title={
+                      badge > 0
+                        ? `${thread.playerName}（${badgeLabel} 条未读）`
+                        : isActive
+                          ? `${thread.playerName}（点击收起）`
+                          : thread.playerName
+                    }
+                    aria-label={
+                      badge > 0 ? `${thread.playerName}，${badgeLabel} 条未读` : thread.playerName
+                    }
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      if (isActive) collapsePanel(gid);
+                      else openPanel(gid, thread.playerName);
+                    }}
+                  >
+                    <span
+                      className={`player-chat-avatar player-chat-avatar--group ${
+                        thread.groupKind === "public"
+                          ? "player-chat-avatar--public"
+                          : "player-chat-avatar--custom"
+                      }`}
+                    >
+                      {shortLabel}
+                    </span>
+                    {badge > 0 && (
+                      <span className="player-chat-badge player-chat-badge--minibar player-chat-badge--attention">
+                        {badgeLabel}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="player-chat-rail-divider" aria-hidden="true" />
+          </>
+        )}
+
+        <div className="player-chat-rail-section player-chat-rail-section--peer">
+          {PLAYER_GROUP_CHAT_ENABLED && (
+            <div className="player-chat-rail-label" aria-hidden="true">
+              私聊
+            </div>
+          )}
+          {railPeerIds.map((playerId) => {
+            const thread = threads[playerId];
+            if (!thread) return null;
+            const attention = peerDockAttention(playerId, thread.unread, myTransactions, me.id);
+            const badge = thread.expanded ? attention.pendingTransfers : attention.total;
+            const badgeLabel = formatBadge(badge);
+            const isActive = thread.expanded;
+            const minibarClass = [
+              "player-chat-minibar",
+              "player-chat-minibar--peer",
+              isActive ? "is-active" : "",
+              badge > 0 ? "player-chat-minibar--attention" : "",
+              flashPeerId === playerId ? "player-chat-minibar--flash" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+
+            return (
+              <button
+                key={playerId}
+                type="button"
+                className={minibarClass}
+                title={
+                  badge > 0
+                    ? `${thread.playerName}（${badgeLabel} 条待查看${
+                        attention.pendingTransfers > 0
+                          ? `，含 ${attention.pendingTransfers} 笔待确认转账`
+                          : ""
+                      }）`
+                    : isActive
+                      ? `${thread.playerName}（点击收起）`
+                      : thread.playerName
+                }
+                aria-label={peerMinibarAriaLabel(thread.playerName, attention)}
+                aria-pressed={isActive}
+                onClick={() => {
+                  if (isActive) collapsePanel(playerId);
+                  else openPanel(playerId, thread.playerName);
+                }}
+              >
+                <span className="player-chat-avatar player-chat-avatar--label player-chat-avatar--peer">
+                  {thread.playerName.length <= 3
+                    ? thread.playerName
+                    : thread.playerName.slice(0, 2)}
+                </span>
+                {badge > 0 && (
+                  <span className="player-chat-badge player-chat-badge--minibar player-chat-badge--attention">
+                    {badgeLabel}
+                  </span>
+                )}
+                {attention.pendingTransfers > 0 && (
+                  <span className="player-chat-minibar__pending-dot" aria-hidden title="有待确认转账" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {PLAYER_GROUP_CHAT_ENABLED && (
         <CreateGroupModal
           open={createGroupOpen}
