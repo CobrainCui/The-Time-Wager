@@ -13,6 +13,8 @@ interface Props {
   backLabel: string;
   onBack: () => void;
   onDownload?: (format: "xlsx" | "json") => Promise<void>;
+  /** admin：全量运维视角；player：玩家视角（隐藏发牌号、质检、算力、底层模型与导出） */
+  audience?: "admin" | "player";
 }
 
 function formatDateTime(ts: number | null): string {
@@ -41,7 +43,9 @@ export const SessionReplayView: React.FC<Props> = ({
   backLabel,
   onBack,
   onDownload,
+  audience = "admin",
 }) => {
+  const isPlayerAudience = audience === "player";
   const [tab, setTab] = useState<ReplayTab>("overview");
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>("all");
   const [focusedRound, setFocusedRound] = useState<number | null>(null);
@@ -108,7 +112,7 @@ export const SessionReplayView: React.FC<Props> = ({
               >
                 {report.mode === "lab" ? "🧪 6AI 实验室复盘" : "🎮 正式对局复盘"}
               </span>
-              {report.meta.qc && (
+              {!isPlayerAudience && report.meta.qc && (
                 <span
                   style={{
                     fontSize: uiRem(0.72),
@@ -125,15 +129,16 @@ export const SessionReplayView: React.FC<Props> = ({
             </div>
             <div style={{ fontSize: uiRem(0.8), color: "var(--color-text-muted)", marginTop: "0.35rem" }}>
               房间 {report.meta.roomId}
-              {report.meta.condition ? ` · 条件：${report.meta.condition}` : ""}
-              {report.meta.seed != null ? ` · 发牌号 ${report.meta.seed}` : ""}
+              {!isPlayerAudience && report.meta.condition ? ` · 条件：${report.meta.condition}` : ""}
+              {!isPlayerAudience && report.meta.seed != null ? ` · 发牌号 ${report.meta.seed}` : ""}
               {report.meta.eraTheme ? ` · 时代主题：${report.meta.eraTheme}` : ""}
               {" · "}时长：{formatDuration(report.meta.sessionStartedAt, report.meta.completedAt)}
               {" · "}完成于 {formatDateTime(report.meta.completedAt)}
+              {isPlayerAudience ? " · 已公开 AI 内心推演与公开战况，其他真人私聊已隐藏" : ""}
             </div>
           </div>
 
-          {onDownload && (
+          {!isPlayerAudience && onDownload && (
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -213,11 +218,12 @@ export const SessionReplayView: React.FC<Props> = ({
             selectedPlayerId={selectedPlayerId}
             onSelectPlayerId={setSelectedPlayerId}
             focusedRound={focusedRound}
+            audience={audience}
           />
         )}
 
         {tab === "metrics" && (
-          <ReplayMetricsTableTab report={report} onTrackPlayer={handleTrackPlayer} />
+          <ReplayMetricsTableTab report={report} onTrackPlayer={handleTrackPlayer} audience={audience} />
         )}
 
         {tab === "comms" && <ReplayCommsAndPredictionsTab report={report} />}

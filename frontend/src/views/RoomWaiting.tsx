@@ -59,6 +59,16 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [account, setAccount] = useState<PlayerAccount | null>(null);
   const [invitableCount, setInvitableCount] = useState(0);
+  const [difficultyHelpOpen, setDifficultyHelpOpen] = useState(false);
+
+  useEffect(() => {
+    if (!difficultyHelpOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDifficultyHelpOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [difficultyHelpOpen]);
 
   useEffect(() => {
     if (embed) return;
@@ -343,8 +353,18 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
 
             <div className="waiting-setting">
               <div className="waiting-setting-label">
-                <strong>AI 难度</strong>
-                <em>普通为资深牌桌高手，困难更擅长心机博弈</em>
+                <div className="waiting-setting-title-row">
+                  <strong>AI 难度</strong>
+                  <button
+                    type="button"
+                    className="waiting-help-trigger"
+                    aria-label="查看 AI 难度说明"
+                    aria-expanded={difficultyHelpOpen}
+                    onClick={() => setDifficultyHelpOpen(true)}
+                  >
+                    ?
+                  </button>
+                </div>
               </div>
               <div className="waiting-segments" role="group" aria-label="AI 难度">
                 {(["easy", "normal", "hard"] as const).map((d) => (
@@ -463,6 +483,54 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
               inviteDisabledReason={inviteBlockedReason}
               onAccountUpdated={(acc) => setAccount(acc)}
             />
+          </div>
+        </div>
+      )}
+
+      {difficultyHelpOpen && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI 难度说明"
+          onClick={() => setDifficultyHelpOpen(false)}
+        >
+          <div
+            className="modal-box waiting-diff-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => setDifficultyHelpOpen(false)}
+              aria-label="关闭"
+              style={{ position: "absolute", top: "0.9rem", right: "0.9rem" }}
+            >
+              ✕
+            </button>
+            <h3 className="waiting-diff-modal-title">AI 难度说明</h3>
+            <ul className="waiting-diff-list">
+              <li>
+                <strong>休闲</strong>
+                <p>出牌快、少记仇、不主动阴人，适合新手轻松体验。</p>
+              </li>
+              <li>
+                <strong>标准（默认）</strong>
+                <p>适度思考、理性算账与合作竞争，常规牌桌手感。</p>
+              </li>
+              <li>
+                <strong>困难</strong>
+                <p>深度推演、记仇更准、擅长做局与抬价压制，思考会稍慢一点。</p>
+              </li>
+            </ul>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ width: "100%", marginTop: "0.9rem" }}
+              onClick={() => setDifficultyHelpOpen(false)}
+            >
+              我知道了
+            </button>
           </div>
         </div>
       )}

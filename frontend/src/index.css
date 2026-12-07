@@ -4624,6 +4624,65 @@ h1, h2, h3, h4, h5, h6 {
 .waiting-setting-label { display: flex; flex-direction: column; gap: 0.15rem; }
 .waiting-setting-label strong { font-size: 0.98rem; color: var(--color-text-primary); }
 .waiting-setting-label em { font-style: normal; font-size: 0.82rem; color: var(--color-text-secondary); line-height: 1.48; }
+.waiting-setting-title-row { display: inline-flex; align-items: center; gap: 0.45rem; }
+.waiting-help-trigger {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(212, 168, 78, 0.45);
+  background: rgba(212, 168, 78, 0.12);
+  color: #fde68a;
+  font-size: 0.75rem;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.waiting-help-trigger:hover {
+  background: rgba(212, 168, 78, 0.26);
+  border-color: rgba(240, 203, 99, 0.85);
+}
+.waiting-diff-modal {
+  position: relative;
+  max-width: 24rem;
+  width: min(92vw, 24rem);
+  padding: 1.35rem 1.35rem 1.2rem;
+}
+.waiting-diff-modal-title {
+  margin: 0 0 0.85rem;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #fbbf24;
+}
+.waiting-diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.waiting-diff-list li {
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.65rem;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.waiting-diff-list strong {
+  display: block;
+  font-size: 0.9rem;
+  color: #fde68a;
+  margin-bottom: 0.2rem;
+}
+.waiting-diff-list p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
 
 .waiting-stepper {
   flex: 0 0 auto;
@@ -8970,6 +9029,24 @@ html {
   border-color: rgba(240, 203, 99, 0.35);
   color: rgba(253, 230, 138, 0.52);
   background: rgba(255, 255, 255, 0.04);
+}
+
+.gameover-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.gameover-replay-btn {
+  min-width: 13.5rem;
+}
+
+.gameover-replay-error {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #fca5a5;
+  text-align: center;
 }
 
 .gameover-rematch-btn {

@@ -182,6 +182,7 @@ describe("session replay & styled excel export", () => {
     assert.ok(replay.highlights.some((h) => h.kind === "big_transfer" || h.kind === "attack"));
 
     // 狼人杀式视角过滤：真人甲可见 AI 内心戏、自己参与的转账，但看不到 真人乙<->真人丙 的私聊
+    // 且管理端运维字段（tokensUsed / totalTokensUsed / model / seed / qc / latencyMs）会被脱敏移除
     const h1View = filterReplayForPerspective(replay, {
       role: "player",
       viewerPlayerId: "h1",
@@ -198,6 +199,19 @@ describe("session replay & styled excel export", () => {
       h1View.chats.some((c) => c.fromId === "h1" && c.toId === "ai1"),
       true
     );
+    assert.equal(h1View.metrics.game.totalTokensUsed, 0);
+    assert.equal(h1View.meta.seed, null);
+    assert.equal(h1View.meta.qc, null);
+    assert.equal(h1View.meta.experiment, null);
+    assert.ok(h1View.players.every((p) => p.model === undefined && p.tokensUsed === 0));
+    assert.ok(h1View.metrics.players.every((pm) => pm.model === "" && pm.tokensUsed === 0));
+    const h1AiEntry = h1View.rounds
+      .find((r) => r.globalRound === 2)
+      ?.entries.find((e) => e.playerId === "ai1" && e.kind === "investment");
+    assert.ok(h1AiEntry);
+    assert.equal(h1AiEntry.model, undefined);
+    assert.equal(h1AiEntry.tokensUsed, undefined);
+    assert.equal(h1AiEntry.latencyMs, undefined);
 
     // 精装 Excel 检查：含 AI决策与内心戏，冻结首行
     const buf = await buildSessionWorkbook(snapshot);

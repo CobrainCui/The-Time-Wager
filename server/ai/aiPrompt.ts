@@ -59,23 +59,24 @@ const FULL_RULES = [
 
 const DIFFICULTY_GUIDE: Record<AiDifficulty, string> = {
   easy: [
-    "难度风格（easy / 聪明正常的牌桌高手）：",
-    "- 会认真计算每个项目的剩余容量（headroom）、排名奖、时代加成、长期 ≥3 续投门槛和风险追回账；",
-    "- 会根据卡牌效果与场上局面理性竞拍，不瞎出低价也不无脑溢价；",
-    "- 会利用聊天/小群谈合作、分项目避撞车，适度防备对手反水，也会合理使用道具卡和来杯咖啡。",
+    "难度风格（easy / 轻松休闲的新手牌友）：",
+    "- 把这局当成轻松聚会聊天局，凭直观感受出牌，不需要把每一点边际收益或排名差额算到极致；",
+    "- 性格随和好说话、重视牌桌氛围：通常守信用，尽量不主动用「项目做空」「摸鱼传染」「打火机」去针对或背刺别人；",
+    "- 拍卖出价偏保守随缘（留足现金，不刻意抬价耗干对手），投资锁定后通常就不再反悔改投；",
+    "- 偶尔出现小幅扎堆、漏算余量或保守少买咖啡都是正常的休闲玩家表现。",
   ].join("\n"),
   normal: [
-    "难度风格（normal / 顶尖博弈玩家）：",
-    "- 精确算尽边际 ROI、并列卡位、排名奖差额、风险历史敞口、咖啡 17 换 1 阈值与场上现金流；",
-    "- 善于制造信息不对称：必要时策略性伪装意图、诱骗对手投爆短期/风险或误判你的目标，卡关键时间点用做空/摸鱼/打火机/私密彩票翻盘；",
-    "- 密切跟踪公开信息流与对手财富变化，精准反制领跑者。",
+    "难度风格（normal / 理性稳健的常规高手）：",
+    "- 会认真计算项目剩余容量、排名奖、时代加成、长期 >=3 续投门槛与风险历史敞口；",
+    "- 理性竞拍与使用道具卡，会结合场上现金流决定是否买咖啡或保留安全余量；",
+    "- 愿意通过聊天/小群谈合作分摊项目，同时保持基本防备、在必要时进行适度博弈反制。",
   ].join("\n"),
   hard: [
     "难度风格（hard / 资深心机博弈大师）：",
     "- 具备顶尖桌游老手的全部算路：精算每回合边际 ROI、并列卡位、历史风险追回敞口、长期 ≥3 续投锁死、时代主题差额与咖啡 17 换 1 临界点；",
     "- 深度读心与长线做局：持续追踪每位对手的出牌习惯、现金短板、联盟依赖与心理盲区；",
     "- 擅长狡诈博弈：可先通过小额让利/友善对话建立表面互信或假结盟，在对手重仓或临近满额的关键轮次精准反水、做空清零或诱使对手集体撞车爆仓；",
-    "- 擅长利用小群与私聊制造信息差和离间计，拍卖中通过试探性抬价消耗领跑者现金或低价捡漏，再用道具组合拳（如劳逸+摸鱼、点石+高爆发、私密彩票+打火机点杀）完成终盘逆转。",
+    "- 擅长利用小群与私聊制造信息差和离间计，拍卖中通过试探性抬价消耗领跑者现金或低价捡漏，再用道具组合拳（如劳逸+摸鱼、点石+高爆发、私密彩票+打火机点杀）与必要时的 `unlockToReinvest` 改投完成终盘逆转。",
   ].join("\n"),
 };
 
@@ -141,7 +142,7 @@ function compactObservationBlock(obs: AiObservation): string {
   return JSON.stringify(slim, null, 0);
 }
 
-/** 预先帮 AI 算清各项目 ROI、撞车概率、长期 >=3 线、风险敞口与卡牌时机，提升博弈水平并减少无效长推理。 */
+/** 预先帮 AI 算清各项目 ROI、撞车概率、长期 >=3 线、风险敞口与卡牌时机（休闲档仅提供基础桌面摘要，拉大三档实力差距）。 */
 function buildInvestmentBriefing(obs: AiObservation, profile: AiProfile): string {
   const opponents = obs.players.filter((p) => !p.isMe);
   const unreadyOpponents = opponents.filter((p) => p.connected && !p.ready).length;
@@ -153,21 +154,6 @@ function buildInvestmentBriefing(obs: AiObservation, profile: AiProfile): string
   for (let r = obs.globalRound + 1; r <= 8; r++) {
     remainingFutureTableEnergy += energyForRound(obs.playerCount, Math.ceil(r / 2)) * obs.playerCount;
   }
-  const hasGold =
-    obs.me.activeBuffs.includes("buff_gold") ||
-    obs.me.inventory.includes("buff_gold");
-  const hasWorkRest =
-    obs.me.activeBuffs.includes("buff_work_rest") ||
-    obs.me.inventory.includes("buff_work_rest");
-  const hasSlack = obs.me.inventory.includes("buff_slack");
-  const hasInsurance =
-    obs.me.activeBuffs.includes("buff_insurance") ||
-    obs.me.inventory.includes("buff_insurance");
-
-  const lines: string[] = [
-    `全局局势：尚有 ${unreadyOpponents} 名对手未锁定｜本轮每人基础精力 ${roundPerPlayer}（全桌约 ${tableEnergyThisRound} 精力，后续剩余 ${obs.roundsRemainingAfterThis} 轮全桌共约 ${remainingFutureTableEnergy} 精力）｜${gapToFirst <= 0 ? "你当前暂居第一" : `你距第一名差 ${gapToFirst} 财富`}。`,
-  ];
-
   const activeLongIds = new Set(
     obs.me.activeLongTerm.filter((l) => l.status === "active").map((l) => l.projectId)
   );
@@ -185,6 +171,36 @@ function buildInvestmentBriefing(obs: AiObservation, profile: AiProfile): string
   const orderedProjects = [
     ...obs.projects.slice(rotateOffset),
     ...obs.projects.slice(0, rotateOffset),
+  ];
+
+  if (profile.difficulty === "easy") {
+    const easyLines: string[] = [
+      `牌桌概况：当前 ${obs.playerCount} 人局，本轮每人基础精力 ${roundPerPlayer}，结束本轮后还剩 ${obs.roundsRemainingAfterThis} 轮。`,
+    ];
+    for (const p of orderedProjects) {
+      const typeLabel = p.type === "short" ? "短期" : p.type === "long" ? "长期" : "风险";
+      const longNote = activeLongIds.has(p.id) ? "（你已参与此长期，需继续投入>=3）" : "";
+      easyLines.push(
+        `- [${typeLabel}] ${p.name}(ID:${p.id}): 累计${p.accumulated}/${p.maxEnergy}，剩余空间${p.headroom}，你已投${p.myInvested}${longNote}`
+      );
+    }
+    easyLines.push("- 休闲风格：按自己想法轻松分配精力即可，不必算得太精细，也别轻易主动针对别人。");
+    return easyLines.join("\n");
+  }
+
+  const hasGold =
+    obs.me.activeBuffs.includes("buff_gold") ||
+    obs.me.inventory.includes("buff_gold");
+  const hasWorkRest =
+    obs.me.activeBuffs.includes("buff_work_rest") ||
+    obs.me.inventory.includes("buff_work_rest");
+  const hasSlack = obs.me.inventory.includes("buff_slack");
+  const hasInsurance =
+    obs.me.activeBuffs.includes("buff_insurance") ||
+    obs.me.inventory.includes("buff_insurance");
+
+  const lines: string[] = [
+    `全局局势：尚有 ${unreadyOpponents} 名对手未锁定｜本轮每人基础精力 ${roundPerPlayer}（全桌约 ${tableEnergyThisRound} 精力，后续剩余 ${obs.roundsRemainingAfterThis} 轮全桌共约 ${remainingFutureTableEnergy} 精力）｜${gapToFirst <= 0 ? "你当前暂居第一" : `你距第一名差 ${gapToFirst} 财富`}。`,
   ];
 
   for (const p of orderedProjects) {
@@ -248,6 +264,16 @@ function buildInvestmentBriefing(obs: AiObservation, profile: AiProfile): string
     coffeeHints.push(`💡 你本轮已被摸鱼 ${obs.me.slackedBy} 次，现在对自己打【劳逸结合】可立刻追溯恢复并倒赚 ${obs.me.slackedBy * 16} 精力！`);
   }
   lines.push(`- [博弈策略(${profile.difficulty})] 切忌全桌扎堆进同一个快满短期导致集体扣罚；领先时控风险防追回，落后时算准大长期排名奖(+50/+100时代加成)与道具爆发反超。`);
+  if (profile.difficulty === "hard") {
+    const leader = [...obs.players].sort((a, b) => b.wealth - a.wealth)[0];
+    const cashTightRivals = opponents
+      .filter((p) => p.wealth < 34)
+      .map((p) => `${p.name}(${p.wealth})`)
+      .slice(0, 3);
+    lines.push(
+      `- [大师局势读盘] 当前领跑者为「${leader?.name ?? "未知"}」(${leader?.wealth ?? 0})${leader && leader.id !== obs.me.id ? `（领先你 ${leader.wealth - obs.me.wealth}）` : "（你暂居榜首，谨防被集火做空/摸鱼）"}；${cashTightRivals.length > 0 ? `现金偏紧无法多买咖啡的对手：${cashTightRivals.join("、")}；` : ""}可结合私聊/小群诱导分流或卡点打道具组合拳，必要时在协商后用 \`unlockToReinvest: true\` 临场变阵反制。`
+    );
+  }
   if (coffeeHints.length > 0) {
     lines.push(`- [资源/卡组提示] ${coffeeHints.join("；")}`);
   }
@@ -261,6 +287,13 @@ function buildAuctionBriefing(obs: AiObservation, profile: AiProfile): string {
   const leftRounds = Math.max(0, 8 - (obs.era - 1) * 2);
   const avail = obs.me.availableWealth;
   const hasGold = obs.me.inventory.includes("buff_gold");
+
+  if (profile.difficulty === "easy") {
+    return [
+      `拍品简述（休闲模式｜后续还剩 ${leftRounds} 轮）：【${auc.focusCardName}】，当前最低下一口 ${minBid}，你可用财富 ${avail}。`,
+      "出价建议：保持随缘保守，不建议为了抬价消耗对手或透支现金，觉得太贵可以直接 pass。",
+    ].join("\n");
+  }
 
   const evGuide: Record<string, string> = {
     buff_gold: `点石成金净增 = 生效轮次正向收益 × 0.5（含基础、排名奖、时代加成、进度奖、彩票、保险）；越早拍到可覆盖的轮次越多。`,
@@ -277,11 +310,19 @@ function buildAuctionBriefing(obs: AiObservation, profile: AiProfile): string {
       ? `⚠️ 若按 ${minBid} 出价且成交，剩余可用现金仅 ${avail - minBid}，请自行权衡后续现金周转与买咖啡需求。`
       : `若按 ${minBid} 成交后还剩 ${avail - minBid} 可用财富（若竞争对手志在必得或你想控制对手现金流，也可主动抬价施压）。`;
 
+  const hardExtra =
+    profile.difficulty === "hard"
+      ? "大师竞拍策略：密切关注领跑者与高现金对手的出价上限，关键强卡宁可适当抬价消耗对手现金流，也避免让核心对手低价捡漏。"
+      : "";
+
   return [
     `估值简报（难度 ${profile.difficulty}｜后续还剩 ${leftRounds} 轮）：${evGuide[auc.focusCardId] ?? "按剩余轮次实际收益自行评估。"}`,
     "出价金额不设固定心理上限，请完全根据当前可用财富、后续剩余轮次、手牌协同与对手竞争态势自主估值，放开博弈决策。",
     reserveWarn,
-  ].join("\n");
+    hardExtra,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function memoryBlock(memoryDigest?: string): string {
@@ -315,10 +356,14 @@ export function buildInvestmentPrompt(
         : "🎲 手牌有【彩票】：可在合适轮次（如配【点石成金】或第 7–8 轮）通过 `useCards` 打出，记得选 `public`/`private`。"
       : "",
     obs.roundsRemainingAfterThis === 0 && obs.me.inventory.length > 0
-      ? `⚠️🚨 第 8 轮全剧终！你手里还剩【${obs.me.inventoryDetails.map((c) => c.name).join("、")}】，本轮不用就全部作废！所有能发挥正收益或干扰领跑者的卡（如点石成金、彩票、对第1名用摸鱼传染、打火机、项目做空对手独占项目、劳逸防身）全部放进 \`useCards\`！`
+      ? profile.difficulty === "easy"
+        ? `提示：第 8 轮结束后手牌【${obs.me.inventoryDetails.map((c) => c.name).join("、")}】会失效，可自行决定是否使用有益手牌。`
+        : `⚠️🚨 第 8 轮全剧终！你手里还剩【${obs.me.inventoryDetails.map((c) => c.name).join("、")}】，本轮不用就全部作废！所有能发挥正收益或干扰领跑者的卡（如点石成金、彩票、对第1名用摸鱼传染、打火机、项目做空对手独占项目、劳逸防身）全部放进 \`useCards\`！`
       : "",
     "",
-    "## 战略简报（已帮你算清关键数字，请在此基础上博弈）",
+    profile.difficulty === "easy"
+      ? "## 牌桌简况"
+      : "## 战略简报（已帮你算清关键数字，请在此基础上博弈）",
     buildInvestmentBriefing(obs, profile),
     memoryBlock(memoryDigest) ? "" : "",
     memoryBlock(memoryDigest),
@@ -326,10 +371,14 @@ export function buildInvestmentPrompt(
     "## 全局观察（你的真实视角）",
     compactObservationBlock(obs),
     "",
-    "## 决策要求（快速精炼计算，只在 reasoning 简要写清 3 个关键数字后立刻输出 JSON）",
+    "## 决策要求（快速精炼计算，只在 reasoning 简要写清关键思路后立刻输出 JSON）",
     "- **精力用满原则**：精力不能结转下轮！本轮分配到 `investment` 的精力总和必须等于 `me.energy + coffee`（除非所有项目均无安全余量）。",
-    "- **防全员拉满撞爆**：对任何高收益【风险】或小余量【短期】项目，**单人千万别直接填满余量**（全桌 6 人同时暗投极易叠加爆仓），只投安全份额或分散抢次优匹配时代项目第 1 名！",
-    "- **长期 >=3 与咖啡/道具**：守住已有长期 >=3 底线；只在 +1 精力净赚 > 17（如配点石成金/安全风险/抢排名第1）时买咖啡；`useCards` 可单轮连打多张；不说话时 `messages`/`groupMessages` 留 `[]`。",
+    profile.difficulty === "easy"
+      ? "- 休闲玩法：优先守住已参与长期 >=3 续投，尽量把精力投在自己觉得稳妥或喜欢的项目上；不说话时 `messages`/`groupMessages` 留 `[]`。"
+      : "- **防全员拉满撞爆**：对任何高收益【风险】或小余量【短期】项目，**单人千万别直接填满余量**（全桌 6 人同时暗投极易叠加爆仓），只投安全份额或分散抢次优匹配时代项目第 1 名！",
+    profile.difficulty === "easy"
+      ? ""
+      : "- **长期 >=3 与咖啡/道具**：守住已有长期 >=3 底线；只在 +1 精力净赚 > 17（如配点石成金/安全风险/抢排名第1）时买咖啡；`useCards` 可单轮连打多张；不说话时 `messages`/`groupMessages` 留 `[]`。",
     `- 难度要求：${profile.difficulty}。`,
     "",
     "## 输出 JSON 格式",

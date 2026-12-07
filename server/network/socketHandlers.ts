@@ -159,6 +159,9 @@ import {
   ensureSessionStarted,
   recordPhaseChange,
 } from "../state/sessionTelemetry.js";
+import { getSessionById, getSessionSnapshot } from "../state/sessionArchive.js";
+import { buildSessionExport } from "../export/sessionExport.js";
+import { buildProductSessionReplay, filterReplayForPerspective } from "../export/sessionReplay.js";
 import { analyzeGamePersona } from "../logic/analysisLogic.js";
 import { stopActiveLabRun } from "../lab/labRunner.js";
 import { buildEquippedTagView, validateNickname, verifyPlayerToken } from "../state/playerAuthStore.js";
@@ -1842,6 +1845,57 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     }
     broadcastRoomList(io);
     broadcastOnlinePlayers(io);
+  });
+
+  /** 终局后当前房间内玩家（含未登录游客）拉取本局玩家视角完整复盘 */
+  socket.on("playerRequestSessionReplay", (ack?: (res: unknown) => void) => {
+    if (typeof ack !== "function") return;
+    if (rejectStaleClient(socket)) {
+      ack({ ok: false, error: "客户端版本已更新，请刷新页面后重试" });
+      return;
+    }
+    const roomId = getRoomId(socket);
+    const game = roomId ? rooms[roomId] : undefined;
+    if (!game) {
+      ack({ ok: false, error: "当前房间不存在或已关闭" });
+      return;
+    }
+    const me = game.players.find((p) => p.socketId === socket.id);
+    if (!me || isAiPlayer(me)) {
+      ack({ ok: false, error: "仅本局真人玩家可查看复盘" });
+      return;
+    }
+    if (game.phase !== "GAME_OVER") {
+      ack({ ok: false, error: "本局尚未结束，暂不可查看完整复盘" });
+      return;
+    }
+    if (!allow(`player-replay:${socket.id}`, 15, 60_000)) {
+      ack({ ok: false, error: "请求过于频繁，请稍后再试" });
+      return;
+    }
+    try {
+      const detail = game.sessionId ? getSessionById(game.sessionId) : null;
+      const snapshot =
+        (game.sessionId ? getSessionSnapshot(game.sessionId) : null) ??
+        buildSessionExport(game);
+      const totalWealth = game.players.reduce((sum, p) => sum + p.wealth, 0);
+      const fullReplay = buildProductSessionReplay(snapshot, {
+        sessionId: detail?.sessionId ?? game.sessionId ?? game.roomId,
+        communityName: detail?.communityName ?? game.communityName ?? "未命名社区",
+        communityWealth: detail?.communityWealth ?? Math.round(totalWealth),
+        completedAt: detail?.completedAt ?? Date.now(),
+        eraTheme: detail?.eraTheme ?? game.currentEraCard?.name ?? null,
+      });
+      const replay = filterReplayForPerspective(fullReplay, {
+        role: "player",
+        viewerPlayerId: me.id,
+        revealMode: "werewolf",
+      });
+      ack({ ok: true, replay });
+    } catch (err) {
+      console.error("[playerRequestSessionReplay] failed:", err);
+      ack({ ok: false, error: "生成本局复盘失败，请稍后重试" });
+    }
   });
 
   /** 终局后再开一局：房主把房间重置回等待房，其他人自动跟随 */

@@ -15,19 +15,20 @@ import {
   ensureAiProgress,
   forgetAiRoom,
   getAiPhaseKey,
+  getProductAiThinkingOptions,
   handleAIPhase,
   isAiInOpeningWindow,
   pruneGroupThinkingStatuses,
   sweepStaleChatThinkingStatuses,
   wakeAiOpeningWindowIfHumansReady,
 } from "./aiOrchestrator.js";
-import { buildOpeningChatPrompt } from "./aiPrompt.js";
+import { AI_NICKNAME_POOL, pickRandomAiName } from "./aiNamePool.js";
+import { buildInvestmentPrompt, buildOpeningChatPrompt, buildSystemPrompt } from "./aiPrompt.js";
 import { askAiJson } from "./llmClient.js";
 import { ProductAiMemory } from "./aiMemory.js";
 import { verifyAiAgents } from "./aiPreflight.js";
 import { profileFor, profileForPlayer } from "./aiPersona.js";
 import { buildAiObservation } from "./aiObservation.js";
-import { buildSystemPrompt } from "./aiPrompt.js";
 import { getCommunityNamer } from "../state/gameState.js";
 import { applyInvestments } from "../logic/investmentLogic.js";
 import { unlockSubmittedInvestment } from "../state/gameActions.js";
@@ -1057,4 +1058,75 @@ test("askAiJson fails fast without 3 retries on invalid-model 400 error", async 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("AI nickname pool picks unique random names avoiding human/AI collisions and handles exhaustion", () => {
+  assert.ok(AI_NICKNAME_POOL.length >= 12);
+  const { game, human, ai } = makeGame();
+  human.name = "橘子汽";
+  ai.name = "冰美式";
+
+  const customPool = ["橘子汽", "冰美式", "慢半拍", "星野"];
+  const pickedFirst = pickRandomAiName(game, { pool: customPool, rng: () => 0 });
+  assert.equal(pickedFirst, "慢半拍");
+  const pickedLast = pickRandomAiName(game, { pool: customPool, rng: () => 0.99 });
+  assert.equal(pickedLast, "星野");
+
+  // 显式指定重名时自动追加序号去重
+  const explicitDup = pickRandomAiName(game, { explicitName: "橘子汽" });
+  assert.equal(explicitDup, "橘子汽2");
+
+  // 池子全部被占满时自动回退去重，不抛错也不与现存玩家撞名
+  const exhaustedPool = ["橘子汽", "冰美式"];
+  const fallbackName = pickRandomAiName(game, { pool: exhaustedPool, rng: () => 0 });
+  assert.ok(fallbackName === "橘子汽2" || fallbackName === "冰美式2");
+});
+
+test("AI difficulty gaps separate thinking budget, memory window, and prompt coaching", () => {
+  const prevInvestThink = process.env.AI_INVEST_THINKING;
+  delete process.env.AI_INVEST_THINKING;
+  try {
+    assert.equal(getProductAiThinkingOptions("easy", "investment"), undefined);
+    assert.equal(getProductAiThinkingOptions("easy", "auction"), undefined);
+
+    const normalInvest = getProductAiThinkingOptions("normal", "investment");
+    const hardInvest = getProductAiThinkingOptions("hard", "investment");
+    assert.ok(normalInvest && hardInvest);
+    assert.ok(hardInvest.thinkingBudget > normalInvest.thinkingBudget);
+
+    const normalAuction = getProductAiThinkingOptions("normal", "auction");
+    const hardAuction = getProductAiThinkingOptions("hard", "auction");
+    assert.ok(normalAuction && hardAuction);
+    assert.ok(hardAuction.thinkingBudget > normalAuction.thinkingBudget);
+  } finally {
+    if (prevInvestThink === undefined) delete process.env.AI_INVEST_THINKING;
+    else process.env.AI_INVEST_THINKING = prevInvestThink;
+  }
+
+  const mem = new ProductAiMemory();
+  mem.record("outcome", "第1轮盈利", { globalRound: 1, era: 1, roundInEra: 1 });
+  mem.record("outcome", "第2轮被坑", { globalRound: 2, era: 1, roundInEra: 2 });
+  mem.record("outcome", "第3轮翻盘", { globalRound: 3, era: 2, roundInEra: 1 });
+
+  const easyDigest = mem.digest({ maxRecentRounds: 1, maxChars: 450, maxPerRound: 4 });
+  assert.ok(!easyDigest.includes("第 1 轮"));
+  assert.ok(!easyDigest.includes("第 2 轮"));
+  assert.ok(easyDigest.includes("第 3 轮"));
+
+  const hardDigest = mem.digest({ maxChars: 3200, maxPerRound: 12 });
+  assert.ok(hardDigest.includes("第 1 轮"));
+  assert.ok(hardDigest.includes("第 3 轮"));
+
+  const { game, ai } = makeGame();
+  const obs = buildAiObservation(game, ai);
+  const easySys = buildSystemPrompt(profileFor(null, "easy"));
+  const hardSys = buildSystemPrompt(profileFor(null, "hard"));
+  assert.match(easySys, /轻松休闲的新手牌友/);
+  assert.match(hardSys, /资深心机博弈大师/);
+
+  const easyPrompt = buildInvestmentPrompt(obs, profileFor(null, "easy"), "");
+  const hardPrompt = buildInvestmentPrompt(obs, profileFor(null, "hard"), "");
+  assert.match(easyPrompt, /休闲风格/);
+  assert.ok(!easyPrompt.includes("大师局势读盘"));
+  assert.match(hardPrompt, /大师局势读盘/);
 });

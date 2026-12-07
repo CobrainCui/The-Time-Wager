@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { GameState, Player } from "../types";
 import { socket } from "../socket";
 import { isAiPlayer } from "../utils/isAiPlayer";
@@ -49,6 +49,8 @@ import {
   type FeedbackItem,
 } from "../api/feedback";
 import { getPlayerAuthToken } from "../api/playerAuth";
+import { SessionReplayView } from "../components/replay/SessionReplayView";
+import type { SessionReplayReport } from "../components/replay/replayTypes";
 
 ChartJS.register(
   PointElement,
@@ -93,6 +95,45 @@ export const GameOver: React.FC<Props> = ({
   const [hoverStar, setHoverStar] = useState(0);
   const [mySavedReview, setMySavedReview] = useState<FeedbackItem | null>(null);
   const [editingReview, setEditingReview] = useState<FeedbackItem | null>(null);
+  const [replayReport, setReplayReport] = useState<SessionReplayReport | null>(null);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!replayReport) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setReplayReport(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [replayReport]);
+
+  const openCurrentMatchReplay = () => {
+    if (replayLoading) return;
+    setReplayError(null);
+    setReplayLoading(true);
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      setReplayLoading(false);
+      setReplayError("载入完整复盘超时，请稍后再试");
+    }, 12_000);
+    socket.emit(
+      "playerRequestSessionReplay",
+      (res?: { ok?: boolean; replay?: SessionReplayReport; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        setReplayLoading(false);
+        if (res?.ok && res.replay) {
+          setReplayReport(res.replay);
+        } else {
+          setReplayError(res?.error || "暂时无法载入本局完整复盘");
+        }
+      }
+    );
+  };
 
   /** 房主不在线时，任何在线真人都可以重开一局 */
   const roomOwner = game.players.find((p) => p.id === game.roomOwnerId);
@@ -574,15 +615,32 @@ export const GameOver: React.FC<Props> = ({
               )}
             </div>
 
-            {canRematch && (
-              <button
-                onClick={() => socket.emit("playerRematch")}
-                className="btn gameover-rematch-btn"
-                type="button"
-                title="回到同一房间重选人数和难度"
-              >
-                🔄 再来一局
-              </button>
+            <div className="gameover-action-row">
+              {me && (
+                <button
+                  type="button"
+                  className="btn btn-primary gameover-replay-btn"
+                  disabled={replayLoading}
+                  onClick={openCurrentMatchReplay}
+                >
+                  {replayLoading ? "载入复盘中…" : "🔍 查看本局完整复盘"}
+                </button>
+              )}
+              {canRematch && (
+                <button
+                  onClick={() => socket.emit("playerRematch")}
+                  className="btn gameover-rematch-btn"
+                  type="button"
+                  title="回到同一房间重选人数和难度"
+                >
+                  🔄 再来一局
+                </button>
+              )}
+            </div>
+            {replayError && (
+              <p className="gameover-replay-error" role="alert">
+                {replayError}
+              </p>
             )}
           </section>
         )}
@@ -845,6 +903,22 @@ export const GameOver: React.FC<Props> = ({
           initialEditItem={editingReview}
           onReviewSaved={(item) => setMySavedReview(item)}
         />
+      )}
+
+      {!embed && replayReport && (
+        <div
+          className="player-history-replay-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="本局完整复盘"
+        >
+          <SessionReplayView
+            report={replayReport}
+            audience="player"
+            backLabel="返回结算页"
+            onBack={() => setReplayReport(null)}
+          />
+        </div>
       )}
     </div>
   );

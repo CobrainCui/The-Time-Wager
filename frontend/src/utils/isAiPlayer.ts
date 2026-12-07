@@ -10,8 +10,8 @@ export function isAiPlayer(p: Player): boolean {
 }
 
 export const AI_DIFFICULTY_LABEL: Record<"easy" | "normal" | "hard", string> = {
-  easy: "简单",
-  normal: "普通",
+  easy: "休闲",
+  normal: "标准",
   hard: "困难",
 };
 

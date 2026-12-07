@@ -225,6 +225,7 @@ export const PlayerExhibitionPage: React.FC<Props> = ({
       <div className="exhibition-replay-page">
         <SessionReplayView
           report={activeReplay.report}
+          audience="player"
           backLabel="返回个人展馆"
           onBack={() => {
             setActiveReplay(null);

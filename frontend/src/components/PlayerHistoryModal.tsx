@@ -89,6 +89,7 @@ const PlayerHistoryModalBody: React.FC<{
       <div className="player-history-replay-overlay" role="dialog" aria-modal="true" aria-label="对局复盘">
         <SessionReplayView
           report={activeReplay.report}
+          audience="player"
           backLabel="返回我的历史场次"
           onBack={() => setActiveReplay(null)}
         />

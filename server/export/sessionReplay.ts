@@ -1942,7 +1942,7 @@ function isVisibleToWerewolfPlayer(
  * 视角裁剪器：
  * - admin：全量无删减
  * - player（werewolf 狼人杀式全盘揭秘）：保留全桌公开、结算盈亏、道具交锋、AI 内心戏与 AI 相关交互，
- *   仅隐藏「纯其他真人之间」的私聊/小群与仅管理端字段。
+ *   仅隐藏「纯其他真人之间」的私聊/小群与仅管理端运维字段（模型代号、算力消耗、耗时、发牌种子、质检等）。
  */
 export function filterReplayForPerspective(
   report: SessionReplayReport,
@@ -1953,11 +1953,51 @@ export function filterReplayForPerspective(
   const aiIds = new Set(report.players.filter((p) => p.isAI).map((p) => p.id));
   const viewerId = perspective.viewerPlayerId;
 
+  const meta = {
+    ...report.meta,
+    condition: undefined,
+    runId: undefined,
+    seed: null,
+    seedBase: null,
+    sessionOrdinal: null,
+    mock: undefined,
+    qc: null,
+    experiment: null,
+  };
+
+  const players: ReplayPlayerInfo[] = report.players.map((p) => ({
+    ...p,
+    model: undefined,
+    provider: undefined,
+    tokensUsed: 0,
+  }));
+
+  const metrics = {
+    ...report.metrics,
+    game: {
+      ...report.metrics.game,
+      totalTokensUsed: 0,
+    },
+    players: report.metrics.players.map((pm) => ({
+      ...pm,
+      model: "",
+      provider: "",
+      tokensUsed: 0,
+    })),
+  };
+
   const rounds: ReplayRound[] = report.rounds.map((r) => ({
     ...r,
-    entries: r.entries.filter((e) =>
-      isVisibleToWerewolfPlayer(e.visibility, e.participantIds, viewerId, aiIds, e.playerId)
-    ),
+    entries: r.entries
+      .filter((e) =>
+        isVisibleToWerewolfPlayer(e.visibility, e.participantIds, viewerId, aiIds, e.playerId)
+      )
+      .map((e) => ({
+        ...e,
+        model: undefined,
+        tokensUsed: undefined,
+        latencyMs: undefined,
+      })),
   }));
 
   const chats = report.chats.filter((c) =>
@@ -1979,11 +2019,20 @@ export function filterReplayForPerspective(
     return { ...cell, privateMsgCount: 0 };
   });
 
+  const predictions = report.predictions.map((pr) => ({
+    ...pr,
+    model: undefined,
+  }));
+
   return {
     ...report,
+    meta,
+    players,
+    metrics,
     rounds,
     chats,
     highlights,
     interactionMatrix,
+    predictions,
   };
 }

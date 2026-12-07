@@ -7,6 +7,7 @@ interface Props {
   selectedPlayerId: string;
   onSelectPlayerId: (id: string) => void;
   focusedRound: number | null;
+  audience?: "admin" | "player";
 }
 
 export const ReplayStorylineTab: React.FC<Props> = ({
@@ -14,7 +15,9 @@ export const ReplayStorylineTab: React.FC<Props> = ({
   selectedPlayerId,
   onSelectPlayerId,
   focusedRound,
+  audience = "admin",
 }) => {
+  const isPlayerAudience = audience === "player";
   const [roleFilter, setRoleFilter] = useState<"all" | "ai" | "human">("all");
   const [eraFilter, setEraFilter] = useState<number>(0);
   const [keyOnly, setKeyOnly] = useState<boolean>(false);
@@ -70,7 +73,7 @@ export const ReplayStorylineTab: React.FC<Props> = ({
       blocks.push(`=== 时代 ${r.era} · 第 ${r.globalRound} 轮 ===`);
       for (const e of r.entries) {
         const lines = [
-          `[${e.isAI ? "AI" : "真人"}] ${e.playerName}${e.model ? ` (${e.model})` : ""} · ${e.kindLabel}`,
+          `[${e.isAI ? "AI" : "真人"}] ${e.playerName}${!isPlayerAudience && e.model ? ` (${e.model})` : ""} · ${e.kindLabel}`,
           ...e.actionLines.map((a) => `  行动：${a}`),
           ...e.speechLines.map((s) => `  发言(${s.channelLabel})：「${s.text}」`),
           e.reasoning ? `  盘算：${e.reasoning}` : "",
@@ -165,7 +168,7 @@ export const ReplayStorylineTab: React.FC<Props> = ({
                 </span>
               </div>
               <div style={{ fontSize: uiRem(0.68), color: "#94a3b8", marginTop: "0.18rem" }}>
-                {p.isAI ? `🤖 AI${p.model ? ` · ${p.model.split("/").pop()}` : ""}` : "🧑 真人玩家"}
+                {p.isAI ? `🤖 AI${!isPlayerAudience && p.model ? ` · ${p.model.split("/").pop()}` : ""}` : "🧑 真人玩家"}
               </div>
             </button>
           );
@@ -396,16 +399,18 @@ export const ReplayStorylineTab: React.FC<Props> = ({
                               >
                                 {entry.kindLabel}
                               </span>
-                              {entry.model && (
+                              {!isPlayerAudience && entry.model && (
                                 <span style={{ fontSize: uiRem(0.68), color: "#94a3b8" }}>
                                   {entry.model.split("/").pop()}
                                 </span>
                               )}
                             </div>
-                            <span style={{ fontSize: uiRem(0.68), color: "#94a3b8" }}>
-                              {entry.tokensUsed ? `消耗 ${entry.tokensUsed.toLocaleString()}` : ""}
-                              {entry.latencyMs ? ` · ${(entry.latencyMs / 1000).toFixed(1)}s` : ""}
-                            </span>
+                            {!isPlayerAudience && (
+                              <span style={{ fontSize: uiRem(0.68), color: "#94a3b8" }}>
+                                {entry.tokensUsed ? `消耗 ${entry.tokensUsed.toLocaleString()}` : ""}
+                                {entry.latencyMs ? ` · ${(entry.latencyMs / 1000).toFixed(1)}s` : ""}
+                              </span>
+                            )}
                           </div>
 
                           {/* 实际行动 */}

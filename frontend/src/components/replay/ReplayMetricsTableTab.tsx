@@ -7,6 +7,7 @@ import type { ReplayPlayerMetrics, SessionReplayReport } from "./replayTypes";
 interface Props {
   report: SessionReplayReport;
   onTrackPlayer: (playerId: string) => void;
+  audience?: "admin" | "player";
 }
 
 type SortKey = "rank" | "wealth" | "longShare" | "messages" | "transfers" | "predictionTau";
@@ -16,7 +17,12 @@ function formatQuota(n: number): string {
   return n.toLocaleString();
 }
 
-export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }) => {
+export const ReplayMetricsTableTab: React.FC<Props> = ({
+  report,
+  onTrackPlayer,
+  audience = "admin",
+}) => {
+  const isPlayerAudience = audience === "player";
   const [sortKey, setSortKey] = useState<SortKey>("rank");
 
   const sortedPlayers = useMemo(() => {
@@ -117,9 +123,11 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
                   <MetricLabel glossaryKey="predictionTau" labelOverride="τ / MAE" />
                 </th>
               )}
-              <th style={{ padding: "0.45rem" }}>
-                <MetricLabel glossaryKey="tokensUsed" />
-              </th>
+              {!isPlayerAudience && (
+                <th style={{ padding: "0.45rem" }}>
+                  <MetricLabel glossaryKey="tokensUsed" />
+                </th>
+              )}
               <th style={{ padding: "0.45rem" }}>操作</th>
             </tr>
           </thead>
@@ -134,7 +142,7 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
                     {p.name} {p.isAI ? "🤖" : "🧑"}
                   </div>
                   <div style={{ fontSize: uiRem(0.68), color: "#94a3b8" }}>
-                    {p.isAI ? p.model || "AI 玩家" : "真人玩家"}
+                    {p.isAI ? (isPlayerAudience ? "AI 玩家" : p.model || "AI 玩家") : "真人玩家"}
                   </div>
                 </td>
                 <td style={{ padding: "0.5rem 0.45rem", fontFamily: "var(--font-mono)" }}>
@@ -215,9 +223,11 @@ export const ReplayMetricsTableTab: React.FC<Props> = ({ report, onTrackPlayer }
                     {p.predictionTau ?? "—"} / {p.predictionMae ?? "—"}
                   </td>
                 )}
-                <td style={{ padding: "0.5rem 0.45rem" }}>
-                  {p.tokensUsed > 0 ? formatQuota(p.tokensUsed) : "—"}
-                </td>
+                {!isPlayerAudience && (
+                  <td style={{ padding: "0.5rem 0.45rem" }}>
+                    {p.tokensUsed > 0 ? formatQuota(p.tokensUsed) : "—"}
+                  </td>
+                )}
                 <td style={{ padding: "0.5rem 0.45rem" }}>
                   <button
                     type="button"

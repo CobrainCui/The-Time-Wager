@@ -1071,8 +1071,8 @@ export const AdminView: React.FC<Props> = ({
             style={{ width: "6.5rem", padding: "0.35rem 0.55rem" }}
             aria-label="AI 难度"
           >
-            <option value="easy">简单</option>
-            <option value="normal">普通</option>
+            <option value="easy">休闲</option>
+            <option value="normal">标准</option>
             <option value="hard">困难</option>
           </select>
           {aiCatalog?.keyConfigured && (

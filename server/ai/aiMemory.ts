@@ -40,19 +40,35 @@ export class ProductAiMemory {
     }
   }
 
-  digest(maxChars = 1800): string {
+  digest(
+    optionsOrMaxChars:
+      | number
+      | { maxChars?: number; maxRecentRounds?: number; maxPerRound?: number } = 1800
+  ): string {
     if (this.entries.length === 0) return "";
+    const maxChars =
+      typeof optionsOrMaxChars === "number"
+        ? optionsOrMaxChars
+        : (optionsOrMaxChars.maxChars ?? 1800);
+    const maxRecentRounds =
+      typeof optionsOrMaxChars === "number" ? undefined : optionsOrMaxChars.maxRecentRounds;
+    const maxPerRound =
+      typeof optionsOrMaxChars === "number" ? 8 : Math.max(1, optionsOrMaxChars.maxPerRound ?? 8);
+
     const byRound = new Map<number, ProductAiMemoryEntry[]>();
     for (const e of this.entries) {
       const list = byRound.get(e.globalRound) ?? [];
       list.push(e);
       byRound.set(e.globalRound, list);
     }
-    const rounds = [...byRound.keys()].sort((a, b) => a - b);
+    let rounds = [...byRound.keys()].sort((a, b) => a - b);
+    if (typeof maxRecentRounds === "number" && maxRecentRounds > 0 && rounds.length > maxRecentRounds) {
+      rounds = rounds.slice(-maxRecentRounds);
+    }
     const sections: string[] = [];
     for (const round of rounds) {
       const list = byRound.get(round)!;
-      const lines = list.slice(-8).map((e) => `  · [${e.type}] ${e.text}`);
+      const lines = list.slice(-maxPerRound).map((e) => `  · [${e.type}] ${e.text}`);
       sections.push(`第 ${round} 轮：\n${lines.join("\n")}`);
     }
     let text = sections.join("\n");

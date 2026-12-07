@@ -11,7 +11,12 @@ import {
   type AiModelConfig,
 } from "./aiConfig.js";
 import { ProductAiMemory } from "./aiMemory.js";
-import { profileForPlayer, type AiProfile } from "./aiPersona.js";
+import {
+  normalizeDifficulty,
+  profileForPlayer,
+  type AiDifficulty,
+  type AiProfile,
+} from "./aiPersona.js";
 import { buildAiObservation } from "./aiObservation.js";
 import {
   buildSystemPrompt,
@@ -505,7 +510,60 @@ function syncSettlementMemories(game: GameState, ai: Player, state: AiRoomState)
       { globalRound: h.round, era: h.currentEra, roundInEra: h.roundInEra }
     );
   }
-  return mem.digest();
+  const diff = normalizeDifficulty(ai.aiDifficulty);
+  if (diff === "easy") {
+    return mem.digest({ maxRecentRounds: 1, maxChars: 450, maxPerRound: 4 });
+  }
+  if (diff === "hard") {
+    return mem.digest({ maxChars: 3200, maxPerRound: 12 });
+  }
+  return mem.digest({ maxChars: 1800, maxPerRound: 8 });
+}
+
+export function getProductAiThinkingOptions(
+  difficulty: AiDifficulty,
+  kind: "investment" | "auction"
+):
+  | {
+      thinkingBudget: number;
+      reasoningEffort: "minimal" | "low" | "medium" | "high";
+      timeoutMs: number;
+      maxOutputTokens: number;
+    }
+  | undefined {
+  const explicitInvestThink = (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase();
+  if (explicitInvestThink === "false") return undefined;
+  if (difficulty === "easy") return undefined;
+  if (kind === "auction") {
+    if (difficulty === "hard") {
+      return {
+        thinkingBudget: 1024,
+        reasoningEffort: "medium",
+        timeoutMs: 14_000,
+        maxOutputTokens: 3_000,
+      };
+    }
+    return {
+      thinkingBudget: 384,
+      reasoningEffort: "low",
+      timeoutMs: 10_000,
+      maxOutputTokens: 2_400,
+    };
+  }
+  if (difficulty === "hard") {
+    return {
+      thinkingBudget: 2048,
+      reasoningEffort: "high",
+      timeoutMs: Math.min(35_000, Math.max(22_000, AI_CONFIG.decisionTimeoutMs)),
+      maxOutputTokens: 5_000,
+    };
+  }
+  return {
+    thinkingBudget: 896,
+    reasoningEffort: "low",
+    timeoutMs: Math.min(24_000, Math.max(15_000, AI_CONFIG.decisionTimeoutMs)),
+    maxOutputTokens: 4_096,
+  };
 }
 
 function isFastFallbackRetryable(error?: string): boolean {
@@ -1104,7 +1162,8 @@ async function resolveAiIncomingTransfers(
         recordTokens(state, ai, result.usage?.totalTokens, game);
         accept = parsed.accept;
         replyText = typeof parsed.reply === "string" ? parsed.reply.trim().slice(0, 80) : "";
-        unlockToReinvest = parsed.unlockToReinvest === true;
+        unlockToReinvest =
+          parsed.unlockToReinvest === true && normalizeDifficulty(ai.aiDifficulty) !== "easy";
         recordAiDecision(game, ai, {
           kind: "transfer",
           reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
@@ -1493,7 +1552,7 @@ async function processAiDmBatch(
       );
     }
 
-    if (parsed.unlockToReinvest === true) {
+    if (parsed.unlockToReinvest === true && normalizeDifficulty(ai.aiDifficulty) !== "easy") {
       triggerAiUnlockAndReinvest(game, ai, state, io, "私信协商");
     }
   } catch (error) {
@@ -1763,7 +1822,7 @@ async function processAiGroupBatch(
         );
       }
 
-      if (parsed.unlockToReinvest === true) {
+      if (parsed.unlockToReinvest === true && normalizeDifficulty(ai.aiDifficulty) !== "easy") {
         triggerAiUnlockAndReinvest(game, ai, state, io, "群聊协商");
       }
     } catch (error) {
@@ -1906,7 +1965,7 @@ export function handleAiGroupCreated(
           totalTokens: result.usage?.totalTokens,
           latencyMs: result.latencyMs,
         });
-        if (parsed.unlockToReinvest === true) {
+        if (parsed.unlockToReinvest === true && normalizeDifficulty(ai.aiDifficulty) !== "easy") {
           triggerAiUnlockAndReinvest(game, ai, state, io, "新群协商");
         }
       } catch (error) {
@@ -2215,9 +2274,7 @@ async function decideInvestmentPlan(
   rawThinking?: string;
 }> {
   const modelConfig = modelConfigFor(ai);
-  // 三档全量上调一档：easy=轻度思考，normal=深度思考，hard=更充裕的博弈推演；AI_INVEST_THINKING=false 可强制关闭。
-  const explicitInvestThink = (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase();
-  const useLightThinking = explicitInvestThink !== "false";
+  const thinkingOptions = getProductAiThinkingOptions(profile.difficulty, "investment");
   if (!modelConfig) {
     if (pausesOnAiFailure(game)) {
       return { plan: null, usedLlm: false, failure: "该座位未配置可用模型" };
@@ -2226,19 +2283,10 @@ async function decideInvestmentPlan(
     const observation = buildAiObservation(game, ai);
     const memDigest = syncSettlementMemories(game, ai, state);
     const investPrompt = buildInvestmentPrompt(observation, profile, memDigest);
-    const thinkingBudget =
-      profile.difficulty === "hard" ? 1280 : profile.difficulty === "normal" ? 896 : 384;
     const result = await askProductAiWithFallback(buildSystemPrompt(profile), investPrompt, {
       config: modelConfig,
       label: `invest-r${game.globalRound}`,
-      thinking: useLightThinking
-        ? {
-            thinkingBudget,
-            reasoningEffort: profile.difficulty === "hard" ? "medium" : "low",
-            timeoutMs: Math.min(24_000, Math.max(15_000, AI_CONFIG.decisionTimeoutMs)),
-            maxOutputTokens: 4_096,
-          }
-        : undefined,
+      thinking: thinkingOptions,
       fast: {
         timeoutMs: Math.min(26_000, Math.max(20_000, AI_CONFIG.decisionTimeoutMs)),
         maxRetries: 1,
@@ -2503,9 +2551,6 @@ async function decideAuctionPlan(
   if (modelConfig && hasUsableBudget(state, ai, game)) {
     const observation = buildAiObservation(game, ai);
     const memDigest = syncSettlementMemories(game, ai, state);
-    const useAuctionThinking =
-      profile.difficulty !== "easy" &&
-      (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase() !== "false";
     const result = await askProductAiWithFallback(
       buildSystemPrompt(profile),
       buildAuctionPrompt(observation, profile, memDigest),
@@ -2513,14 +2558,7 @@ async function decideAuctionPlan(
         config: modelConfig,
         label: `auction-e${game.currentEra}`,
         signal,
-        thinking: useAuctionThinking
-          ? {
-              thinkingBudget: profile.difficulty === "hard" ? 640 : 384,
-              reasoningEffort: profile.difficulty === "hard" ? "medium" : "low",
-              timeoutMs: 10_000,
-              maxOutputTokens: 2_400,
-            }
-          : undefined,
+        thinking: getProductAiThinkingOptions(profile.difficulty, "auction"),
         fast: {
           timeoutMs: 12_000,
           maxRetries: 1,

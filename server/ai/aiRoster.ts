@@ -19,6 +19,7 @@ import {
   type AiDifficulty,
   type AiPersonaKey,
 } from "./aiPersona.js";
+import { pickRandomAiName } from "./aiNamePool.js";
 
 export interface AddAiOptions {
   /** @deprecated 产品版不再预设人格；保留字段仅用于兼容旧调用 */
@@ -32,33 +33,12 @@ export interface AddAiOptions {
   diverseModels?: boolean;
 }
 
-/** 产品版 AI 不预设人格，用中性昵称；具体打法交给模型自由发挥。
- *  昵称不带「AI / 机器人」标记：玩家身份由管理端字段标识，不靠名字泄露给同桌 Agent。 */
-const FREEFORM_NAMES = [
-  "林晚",
-  "周野",
-  "顾言",
-  "苏禾",
-  "陈默",
-  "江遥",
-];
-
 export function countAiPlayers(game: GameState): number {
   return game.players.filter((p) => isAiPlayer(p)).length;
 }
 
 export function countHumanPlayers(game: GameState): number {
   return game.players.filter((p) => !isAiPlayer(p) && p.connected).length;
-}
-
-function uniqueAiName(game: GameState, base: string): string {
-  const trimmed = base.trim().slice(0, 20) || "玩家";
-  if (!game.players.some((p) => p.name === trimmed)) return trimmed;
-  for (let i = 2; i <= 99; i++) {
-    const candidate = `${trimmed}${i}`;
-    if (!game.players.some((p) => p.name === candidate)) return candidate;
-  }
-  return `${trimmed}${Date.now().toString(36).slice(-4)}`;
 }
 
 function uniquePlayerId(game: GameState): string {
@@ -163,7 +143,6 @@ export function addAiPlayer(game: GameState, options: AddAiOptions = {}): AddAiR
     return { ok: false, error: `AI 玩家已达上限（${AI_CONFIG.maxAiPerRoom} 名）` };
   }
 
-  const index = countAiPlayers(game);
   const difficulty = normalizeDifficulty(options.difficulty);
   const slot = nextAiSlot(game);
   const slotBaseCfg = resolveAiModelConfigForSlot(slot);
@@ -175,10 +154,7 @@ export function addAiPlayer(game: GameState, options: AddAiOptions = {}): AddAiR
         `请在 server/.env 填写 AI_PLAYER_${slot}_API_KEY（或共享 AI_API_KEY）并重启。`,
     };
   }
-  const base = options.name?.trim()
-    ? options.name.trim()
-    : FREEFORM_NAMES[index % FREEFORM_NAMES.length];
-  const name = uniqueAiName(game, base);
+  const name = pickRandomAiName(game, { explicitName: options.name });
   const id = uniquePlayerId(game);
   const modelOverride = resolveRequestedModelOverride(slot, options);
   if (modelOverride) {
