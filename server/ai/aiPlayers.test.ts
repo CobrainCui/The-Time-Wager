@@ -36,6 +36,7 @@ import { createLotteryOffer } from "../logic/lotterySettle.js";
 import { acceptLotteryOffer } from "../logic/lotteryDraw.js";
 import { serializeGameForClient } from "../network/broadcast.js";
 import { createCustomChatGroup } from "../logic/chatGroups.js";
+import { maskForbiddenText } from "../logic/forbiddenText.js";
 import { buildSessionExport } from "../export/sessionExport.js";
 import { resetGameSession } from "../state/gameState.js";
 import {
@@ -1061,7 +1062,15 @@ test("askAiJson fails fast without 3 retries on invalid-model 400 error", async 
 });
 
 test("AI nickname pool picks unique random names avoiding human/AI collisions and handles exhaustion", () => {
-  assert.ok(AI_NICKNAME_POOL.length >= 12);
+  assert.equal(AI_NICKNAME_POOL.length, 100);
+  assert.equal(new Set(AI_NICKNAME_POOL).size, 100);
+  for (const nick of AI_NICKNAME_POOL) {
+    assert.equal(
+      maskForbiddenText(nick),
+      nick,
+      `AI 网名「${nick}」触发了违禁词过滤`
+    );
+  }
   const { game, human, ai } = makeGame();
   human.name = "橘子汽";
   ai.name = "冰美式";
