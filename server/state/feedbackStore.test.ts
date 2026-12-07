@@ -344,3 +344,31 @@ test("admin reply, pin, search filter, and export work and survive reload", () =
   assert.equal(deleteFeedback(r1.entry.id), true);
   assert.equal(deleteFeedback(r1.entry.id), false);
 });
+
+test("authorAccountId stays anonymous in public view and surfaces notification metadata to admin", () => {
+  const file = freshStore();
+  const res = addFeedback(
+    { rating: 5, content: "希望增加更多随机事件", source: "lobby" },
+    { authorAccountId: "acc_tester_1" }
+  );
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+
+  const pub = toPublicFeedbackEntry(res.entry);
+  assert.equal("authorAccountId" in pub, false);
+  assert.equal("hasLinkedAccount" in pub, false);
+
+  resetFeedbackStoreForTests();
+  initFeedbackPersistence(file);
+
+  const adminList = listAdminFeedback({ status: "all" });
+  assert.equal(adminList.items.length, 1);
+  assert.equal(adminList.items[0].hasLinkedAccount, true);
+  assert.equal("authorAccountId" in adminList.items[0], false);
+
+  const reply = setFeedbackReply(res.entry.id, "安排上了！");
+  assert.equal(reply.ok, true);
+  if (!reply.ok) return;
+  assert.equal(reply.authorAccountId, "acc_tester_1");
+  assert.equal(reply.feedbackSnippet, "希望增加更多随机事件");
+});

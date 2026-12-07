@@ -39,6 +39,7 @@ interface FeedbackItem {
   helpfulCount?: number;
   pinned?: boolean;
   officialReply?: OfficialReply;
+  hasLinkedAccount?: boolean;
 }
 
 interface FeedbackStats {
@@ -238,6 +239,8 @@ export default function AdminFeedback({ onBack }: Props) {
   // 官方回复内联编辑器
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
+  const [replyNotifyAuthor, setReplyNotifyAuthor] = useState(true);
+  const [replyToast, setReplyToast] = useState<string | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
 
   // --- 局中问题反馈态 ---
@@ -495,24 +498,33 @@ export default function AdminFeedback({ onBack }: Props) {
     }
     setReplyTargetId(key);
     setReplyDraft(item.officialReply?.content ?? "");
+    setReplyNotifyAuthor(true);
+    setReplyToast(null);
   };
 
   const handleSaveReply = async (item: FeedbackItem, contentToSave: string) => {
     const key = String(item.id);
     if (replyBusy) return;
     setReplyBusy(true);
+    setReplyToast(null);
     try {
       const res = await fetch(adminApiUrl(`/api/admin/feedback/${encodeURIComponent(key)}/reply`), {
         method: "POST",
         headers: adminAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ content: contentToSave }),
+        body: JSON.stringify({
+          content: contentToSave,
+          notifyAuthor: Boolean(item.hasLinkedAccount && replyNotifyAuthor),
+        }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         window.alert((body as { error?: string }).error ?? "回复保存失败");
         return;
       }
-      const data = (await res.json()) as { officialReply: OfficialReply | null };
+      const data = (await res.json()) as {
+        officialReply: OfficialReply | null;
+        notifiedAuthor?: boolean;
+      };
       setItems((prev) =>
         prev.map((it) =>
           String(it.id) === key
@@ -522,6 +534,9 @@ export default function AdminFeedback({ onBack }: Props) {
       );
       setReplyTargetId(null);
       setReplyDraft("");
+      if (data.notifiedAuthor) {
+        setReplyToast("官方回复已保存，并已通过官方消息箱通知发评人");
+      }
     } catch {
       window.alert("网络错误，请稍后重试");
     } finally {
@@ -746,6 +761,22 @@ export default function AdminFeedback({ onBack }: Props) {
             </section>
           )}
 
+          {replyToast && (
+            <div
+              style={{
+                marginBottom: "0.9rem",
+                padding: "0.6rem 0.9rem",
+                borderRadius: "0.75rem",
+                background: "rgba(16,185,129,0.14)",
+                border: "1px solid rgba(16,185,129,0.4)",
+                color: "#6ee7b7",
+                fontSize: "0.85rem",
+              }}
+            >
+              {replyToast}
+            </div>
+          )}
+
           <div className="admin-feedback-toolbar" role="group" aria-label="评价筛选">
             {REVIEW_FILTERS.map((f) => {
               const count =
@@ -903,6 +934,36 @@ export default function AdminFeedback({ onBack }: Props) {
                             value={replyDraft}
                             onChange={(e) => setReplyDraft(e.target.value)}
                           />
+                          <div
+                            style={{
+                              marginTop: "0.45rem",
+                              marginBottom: "0.45rem",
+                              fontSize: "0.8rem",
+                              color: item.hasLinkedAccount ? "#cbd5e1" : "#94a3b8",
+                            }}
+                          >
+                            {item.hasLinkedAccount ? (
+                              <label
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.4rem",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={replyNotifyAuthor}
+                                  onChange={(e) => setReplyNotifyAuthor(e.target.checked)}
+                                />
+                                <span>同时发送官方消息通知发评人（站内消息箱）</span>
+                              </label>
+                            ) : (
+                              <span>
+                                ℹ️ 该评价未关联登录账号（游客或历史评价），回复仅展示在公开评价墙
+                              </span>
+                            )}
+                          </div>
                           <div className="admin-feedback-reply-editor-actions">
                             <button
                               type="button"

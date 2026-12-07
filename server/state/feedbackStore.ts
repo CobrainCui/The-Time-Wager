@@ -88,6 +88,8 @@ export type FeedbackEntry = {
   pinnedAt?: number;
   officialReply?: FeedbackOfficialReply;
   editTokenHash?: string;
+  /** 仅用于官方回复时站内通知，不对外公开 */
+  authorAccountId?: string;
 };
 
 export type PublicFeedbackEntry = {
@@ -106,7 +108,12 @@ export type PublicFeedbackEntry = {
   officialReply?: FeedbackOfficialReply;
 };
 
-export type AdminFeedbackEntry = Omit<FeedbackEntry, "helpfulVoterIds" | "editTokenHash">;
+export type AdminFeedbackEntry = Omit<
+  FeedbackEntry,
+  "helpfulVoterIds" | "editTokenHash" | "authorAccountId"
+> & {
+  hasLinkedAccount: boolean;
+};
 
 export type FeedbackDistribution = {
   1: number;
@@ -300,6 +307,9 @@ function normalizeLoadedEntry(value: unknown): FeedbackEntry | null {
   if (typeof raw.editTokenHash === "string" && raw.editTokenHash.length > 0) {
     entry.editTokenHash = raw.editTokenHash;
   }
+  if (typeof raw.authorAccountId === "string" && raw.authorAccountId.trim().length > 0) {
+    entry.authorAccountId = raw.authorAccountId.trim();
+  }
 
   return entry;
 }
@@ -410,7 +420,8 @@ function cloneEntry(entry: FeedbackEntry): FeedbackEntry {
 }
 
 export function addFeedback(
-  input: unknown
+  input: unknown,
+  options?: { authorAccountId?: string }
 ):
   | {
       ok: true;
@@ -438,6 +449,10 @@ export function addFeedback(
   const verifiedGameOver = source === "game_over";
   const gameContext = verifiedGameOver ? sanitizeGameContext(raw.gameContext) : undefined;
   const editToken = crypto.randomBytes(24).toString("hex");
+  const authorAccountId =
+    typeof options?.authorAccountId === "string" && options.authorAccountId.trim()
+      ? options.authorAccountId.trim()
+      : undefined;
 
   const entry: FeedbackEntry = {
     id: createId(),
@@ -453,6 +468,7 @@ export function addFeedback(
     helpfulVoterIds: [],
     pinned: false,
     editTokenHash: hashEditToken(editToken),
+    ...(authorAccountId ? { authorAccountId } : {}),
   };
 
   entries.push(entry);
@@ -607,6 +623,7 @@ export function toAdminFeedbackEntry(entry: FeedbackEntry): AdminFeedbackEntry {
     pinned: entry.pinned,
     ...(entry.pinnedAt != null ? { pinnedAt: entry.pinnedAt } : {}),
     ...(entry.officialReply ? { officialReply: cloneOfficialReply(entry.officialReply) } : {}),
+    hasLinkedAccount: Boolean(entry.authorAccountId),
   };
 }
 
@@ -870,14 +887,24 @@ export function setFeedbackPinned(id: string, pinned: boolean): boolean {
 export function setFeedbackReply(
   id: string,
   rawContent: unknown
-): { ok: true; officialReply?: FeedbackOfficialReply } | { ok: false } {
+):
+  | {
+      ok: true;
+      officialReply?: FeedbackOfficialReply;
+      authorAccountId?: string;
+      feedbackSnippet: string;
+    }
+  | { ok: false } {
   const entry = entries.find((item) => item.id === id);
   if (!entry) return { ok: false };
+  const feedbackSnippet = entry.content
+    ? Array.from(entry.content.replace(/\s+/g, " ").trim()).slice(0, 40).join("")
+    : `${entry.rating} 星评价`;
   const cleaned = sanitizeReplyContent(rawContent);
   if (!cleaned) {
     delete entry.officialReply;
     persistToDisk();
-    return { ok: true };
+    return { ok: true, authorAccountId: entry.authorAccountId, feedbackSnippet };
   }
   const reply: FeedbackOfficialReply = {
     content: cleaned,
@@ -885,7 +912,12 @@ export function setFeedbackReply(
   };
   entry.officialReply = reply;
   persistToDisk();
-  return { ok: true, officialReply: cloneOfficialReply(reply) };
+  return {
+    ok: true,
+    officialReply: cloneOfficialReply(reply),
+    authorAccountId: entry.authorAccountId,
+    feedbackSnippet,
+  };
 }
 
 export function deleteFeedback(id: string): boolean {

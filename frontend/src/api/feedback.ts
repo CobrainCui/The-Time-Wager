@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "../socket";
+import { getPlayerAuthToken } from "./playerAuth";
 
 /** 正向评价标签 */
 export const FEEDBACK_POSITIVE_TAGS = [
@@ -324,11 +325,14 @@ export async function fetchFeedback(
 export async function submitFeedback(
   input: SubmitFeedbackInput
 ): Promise<SubmitFeedbackResult> {
+  const token = getPlayerAuthToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
     res = await fetch(feedbackApiUrl("/api/feedback"), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       credentials: "omit",
       body: JSON.stringify(input),
     });

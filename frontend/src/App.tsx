@@ -26,6 +26,14 @@ import {
 } from "./components/RoomInviteToast";
 import { loadGuestOnlineVisible } from "./components/OnlinePlayersPanel";
 import { isAiPlayer } from "./utils/isAiPlayer";
+import { useOfficialMessages } from "./hooks/useOfficialMessages";
+import {
+  OfficialInboxModal,
+  OfficialLobbyPopup,
+  OfficialUrgentBanner,
+} from "./components/OfficialMessagesLayer";
+import { FeedbackWall } from "./components/feedback/FeedbackWall";
+import type { OfficialMessageActionType } from "./api/officialMessages";
 
 function tryRejoinFromSession() {
   const session = loadGameSession();
@@ -78,6 +86,9 @@ function App() {
     title: string;
     message: string;
   } | null>(null);
+  const [authVersion, setAuthVersion] = useState(0);
+  const [officialInboxOpen, setOfficialInboxOpen] = useState(false);
+  const [officialFeedbackOpen, setOfficialFeedbackOpen] = useState(false);
 
   const gameRef = useRef<GameState | null>(null);
   const myPlayerIdRef = useRef<string>("");
@@ -431,6 +442,39 @@ function App() {
   }, []);
 
   const me = game?.players.find((p) => p.id === myPlayerId);
+  const inGame = Boolean(game && me);
+
+  const {
+    messages: officialMessages,
+    unreadCount: officialUnreadCount,
+    activeBanners: officialBanners,
+    pendingLobbyPopup,
+    latestRoomNotice,
+    markRead: markOfficialRead,
+    dismissLobbyPopup,
+    toggleReaction: toggleOfficialReaction,
+    dismissLatestRoomNotice,
+  } = useOfficialMessages({
+    inGame,
+    roomId: game?.roomId,
+    playerId: myPlayerId || undefined,
+    authVersion,
+  });
+
+  const handleOfficialAction = useCallback(
+    (actionType: OfficialMessageActionType) => {
+      if (actionType === "none") return;
+      if (actionType === "open_feedback") {
+        setOfficialFeedbackOpen(true);
+        return;
+      }
+      if (gameRef.current && myPlayerIdRef.current) return;
+      window.dispatchEvent(
+        new CustomEvent("gydd:lobby-action", { detail: { type: actionType } })
+      );
+    },
+    []
+  );
 
   const notifyToast = playerNotify ? (
     <div className="player-notify-toast" role="status" aria-live="polite">
@@ -446,6 +490,58 @@ function App() {
       onRetry={retryConnect}
       variant="player"
     >
+      <OfficialUrgentBanner
+        banners={officialBanners}
+        inGame={inGame}
+        onAck={(id) => void toggleOfficialReaction(id, "ack")}
+        onOpenInbox={() => setOfficialInboxOpen(true)}
+      />
+      {!game && !deviceClaimWait && (
+        <OfficialLobbyPopup
+          message={pendingLobbyPopup}
+          onDismiss={(id) => void dismissLobbyPopup(id)}
+          onReact={(id, reaction) => void toggleOfficialReaction(id, reaction)}
+          onAction={handleOfficialAction}
+        />
+      )}
+      <OfficialInboxModal
+        open={officialInboxOpen}
+        messages={officialMessages}
+        inGame={inGame}
+        onClose={() => setOfficialInboxOpen(false)}
+        onMarkRead={(ids) => void markOfficialRead(ids)}
+        onReact={(id, reaction) => void toggleOfficialReaction(id, reaction)}
+        onAction={handleOfficialAction}
+      />
+      <FeedbackWall
+        open={officialFeedbackOpen}
+        onClose={() => setOfficialFeedbackOpen(false)}
+        source={inGame ? "game_over" : "lobby"}
+      />
+      {inGame && latestRoomNotice && (
+        <div className="official-room-notice-toast" role="status" aria-live="polite">
+          <span className="official-room-notice-toast__tag">📣 主持消息</span>
+          <span className="official-room-notice-toast__text">{latestRoomNotice.title}</span>
+          <button
+            type="button"
+            className="official-room-notice-toast__btn"
+            onClick={() => {
+              dismissLatestRoomNotice();
+              setOfficialInboxOpen(true);
+            }}
+          >
+            查看
+          </button>
+          <button
+            type="button"
+            className="official-room-notice-toast__close"
+            aria-label="关闭提醒"
+            onClick={dismissLatestRoomNotice}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       <RoomInviteToast
         invites={!game || game.phase === "ROOM_WAITING" ? incomingInvites : []}
         currentRoomId={game?.roomId}
@@ -498,12 +594,19 @@ function App() {
             tagImages={tagImages}
             onExit={handleExitRoom}
             onSuspendToLobby={handleSuspendToLobby}
+            officialUnreadCount={officialUnreadCount}
+            onOpenOfficialInbox={() => setOfficialInboxOpen(true)}
           />
         </>
       ) : (
         <>
           {notifyToast}
-          <Lobby tagImages={tagImages} />
+          <Lobby
+            tagImages={tagImages}
+            officialUnreadCount={officialUnreadCount}
+            onOpenOfficialInbox={() => setOfficialInboxOpen(true)}
+            onAuthChanged={() => setAuthVersion((v) => v + 1)}
+          />
         </>
       )}
     </ConnectionGate>

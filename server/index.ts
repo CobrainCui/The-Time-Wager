@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import "dotenv/config";
 import express from "express";
 import http from "http";
@@ -32,8 +33,10 @@ import { registerLabAdminRoutes } from "./lab/labRoutes.js";
 import { setLabRoomListNotifier } from "./lab/labRunner.js";
 import {
   broadcastAdminRoomList,
+  broadcastOfficialMessages,
   broadcastOnlinePlayers,
   invalidateAccountPresence,
+  notifyAdminsOfficialMessagesChanged,
   revokeRoomInvites,
   sweepPresenceAndInvites,
 } from "./network/socketHandlers.js";
@@ -80,6 +83,7 @@ import {
 import {
   adminResetPlayerPassword,
   changePlayerPassword,
+  getPublicPlayerAccount,
   initPlayerAuthPersistence,
   listPlayerAccountsForAdmin,
   loginPlayerAccount,
@@ -89,6 +93,24 @@ import {
   updatePlayerNickname,
   verifyPlayerToken,
 } from "./state/playerAuthStore.js";
+import {
+  createOfficialMessage,
+  deleteOfficialMessage,
+  getOfficialMessageById,
+  initOfficialMessagePersistence,
+  listMessagesForAdmin,
+  listMessagesForViewer,
+  markMessagesRead,
+  revokeOfficialMessage,
+  revokeRoomScopedMessages,
+  sanitizeViewerKey,
+  sweepExpiredOfficialMessages,
+  toAdminView,
+  toggleMessageReaction,
+  updateOfficialMessage,
+  upsertFeedbackReplyNotification,
+  type OfficialMessageViewerContext,
+} from "./state/officialMessageStore.js";
 import {
   addFeedback,
   deleteFeedback,
@@ -129,6 +151,7 @@ initPlayerAuthPersistence(path.join(__dirname, "../data/player_accounts.json"));
 initFeedbackPersistence(path.join(__dirname, "../data/feedback.json"));
 initVisitorStatsPersistence(path.join(__dirname, "../data/visitor_stats.json"));
 initIssueFeedbackPersistence(path.join(__dirname, "../data/issue_feedback.json"));
+initOfficialMessagePersistence(path.join(__dirname, "../data/official_messages.json"));
 initLabStore({
   runsPath: path.join(__dirname, "../data/lab_runs.json"),
   sessionsPath: path.join(__dirname, "../data/lab_archive.json"),
@@ -492,7 +515,8 @@ app.post("/api/feedback", express.json({ limit: "8kb" }), feedbackPostLimit, (re
     return;
   }
 
-  const result = addFeedback(body);
+  const account = verifyPlayerToken(extractBearerToken(req));
+  const result = addFeedback(body, { authorAccountId: account?.id });
   if (!result.ok) {
     res.status(400).json({ error: result.error });
     return;
@@ -664,7 +688,32 @@ app.post(
       res.status(404).json({ error: "Feedback not found" });
       return;
     }
-    res.json({ ok: true, officialReply: result.officialReply ?? null });
+    let notifiedAuthor = false;
+    const shouldNotify = req.body?.notifyAuthor !== false;
+    if (result.officialReply && result.authorAccountId && shouldNotify) {
+      const authorAcc = getPublicPlayerAccount(result.authorAccountId);
+      if (authorAcc) {
+        const notifyRes = upsertFeedbackReplyNotification({
+          feedbackId: id,
+          targetAccountId: authorAcc.id,
+          targetAccountLabel: `${authorAcc.nickname} (@${authorAcc.username})`,
+          replyContent: result.officialReply.content,
+          originalSnippet: result.feedbackSnippet,
+        });
+        if (notifyRes.ok) {
+          notifiedAuthor = true;
+          broadcastOfficialMessages(io, {
+            scope: "account",
+            accountId: authorAcc.id,
+          });
+        }
+      }
+    }
+    res.json({
+      ok: true,
+      officialReply: result.officialReply ?? null,
+      notifiedAuthor,
+    });
   }
 );
 
@@ -740,6 +789,243 @@ app.delete("/api/admin/issues/:id", requireAdminToken, (req, res) => {
     res.status(404).json({ error: "Issue not found" });
     return;
   }
+  res.json({ ok: true });
+});
+
+// --- 官方消息系统（全服 / 房间 / 个人通知与双向反馈） ---
+function timingSafeTokenMatch(expected: string | undefined, provided: string | undefined): boolean {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(expected, "utf-8");
+  const b = Buffer.from(provided, "utf-8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function resolveHttpOfficialViewer(req: express.Request): OfficialMessageViewerContext {
+  const account = verifyPlayerToken(extractBearerToken(req));
+  const rawVisitor =
+    typeof req.headers["x-visitor-id"] === "string"
+      ? req.headers["x-visitor-id"].trim()
+      : typeof req.query.viewerId === "string"
+        ? req.query.viewerId.trim()
+        : typeof (req.body as Record<string, unknown> | undefined)?.viewerId === "string"
+          ? String((req.body as Record<string, unknown>).viewerId).trim()
+          : "";
+  const fallbackIpKey = `ip_${crypto
+    .createHash("sha256")
+    .update(req.ip ?? "unknown")
+    .digest("hex")
+    .slice(0, 16)}`;
+  const rawViewerKey = account
+    ? `acc:${account.id}`
+    : `vis:${rawVisitor || fallbackIpKey}`;
+  const viewerKey = sanitizeViewerKey(rawViewerKey) ?? `vis:${fallbackIpKey}`;
+
+  const rawRoomId =
+    typeof req.query.roomId === "string"
+      ? req.query.roomId.trim()
+      : typeof (req.body as Record<string, unknown> | undefined)?.roomId === "string"
+        ? String((req.body as Record<string, unknown>).roomId).trim()
+        : "";
+  const rawPlayerId =
+    typeof req.query.playerId === "string"
+      ? req.query.playerId.trim()
+      : typeof (req.body as Record<string, unknown> | undefined)?.playerId === "string"
+        ? String((req.body as Record<string, unknown>).playerId).trim()
+        : "";
+  const reconnectToken =
+    typeof req.headers["x-reconnect-token"] === "string"
+      ? req.headers["x-reconnect-token"].trim()
+      : undefined;
+
+  let verifiedRoomId: string | undefined;
+  let verifiedPlayerId: string | undefined;
+  if (rawRoomId && rooms[rawRoomId]) {
+    const game = rooms[rawRoomId];
+    const matchedPlayer = game.players.find((p) => {
+      if (rawPlayerId && p.id !== rawPlayerId) return false;
+      if (account && p.accountId === account.id) return true;
+      if (reconnectToken && timingSafeTokenMatch(p.reconnectToken, reconnectToken)) return true;
+      return false;
+    });
+    if (matchedPlayer) {
+      verifiedRoomId = rawRoomId;
+      verifiedPlayerId = matchedPlayer.id;
+    }
+  }
+
+  return {
+    viewerKey,
+    ...(account ? { accountId: account.id } : {}),
+    ...(verifiedRoomId ? { roomId: verifiedRoomId } : {}),
+    ...(verifiedPlayerId ? { playerId: verifiedPlayerId } : {}),
+  };
+}
+
+app.get("/api/official-messages", playerApiLimit, (req, res) => {
+  const viewer = resolveHttpOfficialViewer(req);
+  res.json({
+    messages: listMessagesForViewer(viewer),
+    serverNow: Date.now(),
+  });
+});
+
+app.post(
+  "/api/official-messages/read",
+  express.json({ limit: "8kb" }),
+  playerApiLimit,
+  (req, res) => {
+    const viewer = resolveHttpOfficialViewer(req);
+    const result = markMessagesRead(req.body?.ids, viewer);
+    if (result.changed) {
+      notifyAdminsOfficialMessagesChanged(io);
+    }
+    res.json({ ok: true, markedIds: result.markedIds });
+  }
+);
+
+app.post(
+  "/api/official-messages/:id/react",
+  express.json({ limit: "4kb" }),
+  playerApiLimit,
+  (req, res) => {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      res.status(400).json({ error: "Invalid id" });
+      return;
+    }
+    const viewer = resolveHttpOfficialViewer(req);
+    const result = toggleMessageReaction(id, req.body?.reaction, viewer);
+    if (!result.ok) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    if (result.changed) {
+      notifyAdminsOfficialMessagesChanged(io);
+    }
+    res.json({ ok: true, item: result.item });
+  }
+);
+
+app.get("/api/admin/official-messages", requireAdminToken, (req, res) => {
+  const result = listMessagesForAdmin({
+    scope: req.query.scope,
+    status: req.query.status,
+    roomId: req.query.roomId,
+    q: req.query.q,
+    offset: req.query.offset,
+    limit: req.query.limit,
+  });
+  res.json(result);
+});
+
+app.post(
+  "/api/admin/official-messages",
+  express.json({ limit: "16kb" }),
+  requireAdminToken,
+  (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const payload: Record<string, unknown> = { ...body };
+
+    if (body.scope === "room") {
+      const roomId = typeof body.targetRoomId === "string" ? body.targetRoomId.trim() : "";
+      const targetGame = roomId ? rooms[roomId] : undefined;
+      if (!targetGame || targetGame.isLabExperiment) {
+        res.status(400).json({ error: "目标房间不存在或已解散" });
+        return;
+      }
+      payload.targetRoomId = roomId;
+      const targetPlayerId =
+        typeof body.targetPlayerId === "string" ? body.targetPlayerId.trim() : "";
+      if (targetPlayerId) {
+        const targetPlayer = targetGame.players.find((p) => p.id === targetPlayerId);
+        if (!targetPlayer) {
+          res.status(400).json({ error: "目标玩家已离开该房间" });
+          return;
+        }
+        payload.targetPlayerId = targetPlayer.id;
+        payload.targetPlayerName = targetPlayer.name;
+      } else {
+        delete payload.targetPlayerId;
+        delete payload.targetPlayerName;
+      }
+    } else if (body.scope === "account") {
+      const accountId =
+        typeof body.targetAccountId === "string" ? body.targetAccountId.trim() : "";
+      const acc = accountId ? getPublicPlayerAccount(accountId) : null;
+      if (!acc) {
+        res.status(400).json({ error: "目标玩家账号不存在" });
+        return;
+      }
+      payload.targetAccountId = acc.id;
+      payload.targetAccountLabel = `${acc.nickname} (@${acc.username})`;
+    }
+
+    const created = createOfficialMessage(payload);
+    if (!created.ok) {
+      res.status(400).json({ error: created.error });
+      return;
+    }
+    broadcastOfficialMessages(io, {
+      scope: created.entry.scope,
+      roomId: created.entry.targetRoomId,
+      accountId: created.entry.targetAccountId,
+    });
+    res.status(201).json({ ok: true, item: toAdminView(created.entry) });
+  }
+);
+
+app.patch(
+  "/api/admin/official-messages/:id",
+  express.json({ limit: "16kb" }),
+  requireAdminToken,
+  (req, res) => {
+    const id = String(req.params.id ?? "").trim();
+    if (!id) {
+      res.status(400).json({ error: "Invalid id" });
+      return;
+    }
+    const updated = updateOfficialMessage(id, req.body);
+    if (!updated.ok) {
+      res.status(updated.statusCode).json({ error: updated.error });
+      return;
+    }
+    broadcastOfficialMessages(io, {
+      scope: updated.entry.scope,
+      roomId: updated.entry.targetRoomId,
+      accountId: updated.entry.targetAccountId,
+    });
+    res.json({ ok: true, item: toAdminView(updated.entry) });
+  }
+);
+
+app.post("/api/admin/official-messages/:id/revoke", requireAdminToken, (req, res) => {
+  const id = String(req.params.id ?? "").trim();
+  const revoked = revokeOfficialMessage(id);
+  if (!revoked.ok) {
+    res.status(404).json({ error: "消息不存在" });
+    return;
+  }
+  broadcastOfficialMessages(io, {
+    scope: revoked.entry.scope,
+    roomId: revoked.entry.targetRoomId,
+    accountId: revoked.entry.targetAccountId,
+  });
+  res.json({ ok: true, item: toAdminView(revoked.entry) });
+});
+
+app.delete("/api/admin/official-messages/:id", requireAdminToken, (req, res) => {
+  const id = String(req.params.id ?? "").trim();
+  const existing = getOfficialMessageById(id);
+  if (!existing || !deleteOfficialMessage(id)) {
+    res.status(404).json({ error: "消息不存在" });
+    return;
+  }
+  broadcastOfficialMessages(io, {
+    scope: existing.scope,
+    roomId: existing.targetRoomId,
+    accountId: existing.targetAccountId,
+  });
   res.json({ ok: true });
 });
 
@@ -1187,6 +1473,7 @@ io.on("connection", (socket) => {
 const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const INVESTMENT_CLOCK_SYNC_MS = 15_000;
 let lastRoomSweepAt = 0;
+let lastOfficialMessageSweepAt = 0;
 const investmentClockSyncAt = new Map<string, number>();
 
 setInterval(() => {
@@ -1229,6 +1516,12 @@ setInterval(() => {
     }
   });
   sweepPresenceAndInvites(io, now);
+  if (now - lastOfficialMessageSweepAt >= 10_000) {
+    lastOfficialMessageSweepAt = now;
+    if (sweepExpiredOfficialMessages(now)) {
+      broadcastOfficialMessages(io);
+    }
+  }
   if (now - lastRoomSweepAt < 60_000) return;
   lastRoomSweepAt = now;
   sweepRateLimits(60_000, now);
@@ -1251,6 +1544,7 @@ setInterval(() => {
     );
     if (now - lastActive > ttl) {
       revokeRoomInvites(io, rid, "room_dissolved");
+      revokeRoomScopedMessages(rid, now);
       delete rooms[rid];
       removedAnyRoom = true;
       forgetAiRoom(rid);

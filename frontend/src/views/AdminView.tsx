@@ -32,6 +32,7 @@ import { PLAYER_GROUP_CHAT_ENABLED } from "../config/playerChatFeatures";
 import { visibleTransactionsForViewer } from "../utils/transactionVisibility";
 import { AdminSectionPerspectiveSelect } from "../components/admin/AdminSectionPerspectiveSelect";
 import { AdminProjectAdjustPanel } from "../components/admin/AdminProjectAdjustPanel";
+import { AdminRoomShoutBar } from "../components/admin/AdminRoomShoutBar";
 import GameRoom from "../GameRoom";
 
 const PERSONA_PDF_EXPORT_ENABLED: boolean = false;
@@ -1298,6 +1299,9 @@ export const AdminView: React.FC<Props> = ({
             </>
           )}
         </div>
+        )}
+        {!game.isLabExperiment && (
+          <AdminRoomShoutBar roomId={game.roomId} humanPlayers={humanPlayers} />
         )}
       </div>
 

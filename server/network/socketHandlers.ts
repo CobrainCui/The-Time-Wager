@@ -171,6 +171,13 @@ import {
   type PendingRoomInvite,
   type RevokedInviteNotice,
 } from "../state/onlinePresence.js";
+import {
+  listMessagesForViewer,
+  revokeRoomScopedMessages,
+  sanitizeViewerKey,
+  type OfficialMessageScope,
+  type OfficialMessageViewerContext,
+} from "../state/officialMessageStore.js";
 
 function presencePayload(game: GameState, action: string, playerId: string) {
   return {
@@ -293,12 +300,70 @@ export function revokeRoomInvites(
   notifyRevokedInvites(io, revoked, reason);
 }
 
+export function resolveSocketViewer(socket: Socket): OfficialMessageViewerContext {
+  const accountId =
+    typeof socket.data.accountId === "string" && socket.data.accountId.trim()
+      ? socket.data.accountId.trim()
+      : undefined;
+  const rawVisitorId =
+    typeof socket.handshake.auth?.visitorId === "string"
+      ? socket.handshake.auth.visitorId.trim()
+      : "";
+  const rawViewerKey = accountId
+    ? `acc:${accountId}`
+    : `vis:${rawVisitorId || socket.id}`;
+  const viewerKey = sanitizeViewerKey(rawViewerKey) ?? `vis:${socket.id}`;
+  const roomId = getRoomId(socket);
+  let playerId =
+    typeof socket.data.playerId === "string" && socket.data.playerId.trim()
+      ? socket.data.playerId.trim()
+      : undefined;
+  if (!playerId && roomId && rooms[roomId]) {
+    playerId = rooms[roomId].players.find((p) => p.socketId === socket.id)?.id;
+  }
+  return {
+    viewerKey,
+    ...(accountId ? { accountId } : {}),
+    ...(roomId ? { roomId } : {}),
+    ...(playerId ? { playerId } : {}),
+  };
+}
+
+export function emitOfficialMessagesToSocket(socket: Socket): void {
+  if (socket.data.isSuperAdmin) return;
+  const messages = listMessagesForViewer(resolveSocketViewer(socket));
+  socket.emit("officialMessagesSync", { messages, serverNow: Date.now() });
+}
+
+export function notifyAdminsOfficialMessagesChanged(io: Server): void {
+  io.to("super_admin_room").emit("adminOfficialMessagesChanged", {
+    updatedAt: Date.now(),
+  });
+}
+
+export function broadcastOfficialMessages(
+  io: Server,
+  target?: { scope: OfficialMessageScope; roomId?: string; accountId?: string }
+): void {
+  for (const s of io.sockets.sockets.values()) {
+    if (s.data.isSuperAdmin) continue;
+    if (target?.scope === "room") {
+      if (getRoomId(s) !== target.roomId) continue;
+    } else if (target?.scope === "account") {
+      if (s.data.accountId !== target.accountId) continue;
+    }
+    emitOfficialMessagesToSocket(s);
+  }
+  notifyAdminsOfficialMessagesChanged(io);
+}
+
 export function invalidateAccountPresence(io: Server, accountId: string): void {
   const res = onlinePresence.invalidateAccount(accountId);
   notifyRevokedInvites(io, res.revoked, "account_invalidated");
   for (const sid of res.removedSocketIds) {
     const s = io.sockets.sockets.get(sid);
     if (s && !s.data.isSuperAdmin) {
+      delete s.data.accountId;
       s.emit("onlinePlayersUpdate", {
         players: [],
         selfVisible: false,
@@ -307,6 +372,7 @@ export function invalidateAccountPresence(io: Server, accountId: string): void {
         blockedPlayers: [],
         invitableCount: 0,
       });
+      emitOfficialMessagesToSocket(s);
     }
   }
   if (res.changed) broadcastOnlinePlayers(io);
@@ -356,6 +422,7 @@ function performLeaveGame(io: Server, socket: Socket): void {
     tryAdvancePhase(game);
   }
   leaveAllGameRooms(socket);
+  emitOfficialMessagesToSocket(socket);
   armAutoHostStart(game);
   broadcastUpdate(io, game);
   broadcastRoomList(io);
@@ -487,6 +554,7 @@ function leaveAllGameRooms(socket: Socket) {
     }
   }
   delete socket.data.gameRoomId;
+  delete socket.data.playerId;
 }
 
 function syncPauseOnHumanOffline(game: GameState): boolean {
@@ -560,6 +628,10 @@ function clearPendingDeviceClaimOnSocket(
 }
 
 function emitPlayerJoinSideEffects(socket: Socket, game: GameState, player: Player) {
+  socket.data.playerId = player.id;
+  if (player.accountId) {
+    socket.data.accountId = player.accountId;
+  }
   socket.emit("playerJoined", { playerId: player.id, reconnectToken: player.reconnectToken });
   const pendingLottery = findPendingLotteryOffer(game, player.id);
   if (pendingLottery) {
@@ -568,6 +640,7 @@ function emitPlayerJoinSideEffects(socket: Socket, game: GameState, player: Play
       amount: pendingLottery.amount,
     });
   }
+  emitOfficialMessagesToSocket(socket);
 }
 
 function bindPlayerSocket(
@@ -594,7 +667,9 @@ function detachKickedPlayerSocket(io: Server, roomId: string, socketId: string |
   if (!kickedSocket) return;
   kickedSocket.leave(roomId);
   delete kickedSocket.data.gameRoomId;
+  delete kickedSocket.data.playerId;
   kickedSocket.emit("playerKicked", { message: "你已被主持人移出房间" });
+  emitOfficialMessagesToSocket(kickedSocket);
 }
 
 function markClientBuildFromHandshake(socket: Socket): void {
@@ -698,6 +773,18 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   socket.emit("syncBuffImages", customBuffImagesVersions);
   socket.emit("syncPersonaImages", customPersonaImagesVersions);
   socket.emit("syncTagImages", customTagImagesVersions);
+  emitOfficialMessagesToSocket(socket);
+
+  socket.on("requestOfficialMessages", ({ playerAuthToken }: { playerAuthToken?: string } = {}) => {
+    if (socket.data.isSuperAdmin) return;
+    if (!allow(`official-msg-sync:${socket.id}`, 30, 60_000)) return;
+    if (typeof playerAuthToken === "string") {
+      const verified = verifyPlayerToken(playerAuthToken);
+      if (verified?.id) socket.data.accountId = verified.id;
+      else delete socket.data.accountId;
+    }
+    emitOfficialMessagesToSocket(socket);
+  });
 
 
   // 1. 加入房间
@@ -839,7 +926,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (oldSocket) {
         oldSocket.leave(roomId);
         delete oldSocket.data.gameRoomId;
+        delete oldSocket.data.playerId;
         oldSocket.emit("sessionReplaced", { message: "你的身份已在其他页面登录" });
+        emitOfficialMessagesToSocket(oldSocket);
       }
     }
 
@@ -1048,6 +1137,8 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (socket.data.isSuperAdmin) return;
       if (!allow(`presence:${socket.id}`, 40, 60_000)) return;
       const verified = verifyPlayerToken(playerAuthToken);
+      if (verified?.id) socket.data.accountId = verified.id;
+      else delete socket.data.accountId;
       const res = onlinePresence.syncConnection({
         socketId: socket.id,
         accountId: verified?.id,
@@ -1060,9 +1151,11 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (!res.ok) {
         socket.emit("presenceError", { message: res.message || "无法开启在线可见" });
         emitOnlinePlayersToSocket(socket);
+        emitOfficialMessagesToSocket(socket);
         return;
       }
       emitOnlinePlayersToSocket(socket);
+      emitOfficialMessagesToSocket(socket);
       if (res.changed) {
         broadcastOnlinePlayers(io);
       }
@@ -1560,7 +1653,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         if (oldSocket) {
           oldSocket.leave(targetGame.roomId);
           delete oldSocket.data.gameRoomId;
+          delete oldSocket.data.playerId;
           oldSocket.emit("sessionReplaced", { message: "你的身份已在其他页面登录" });
+          emitOfficialMessagesToSocket(oldSocket);
         }
       }
 
@@ -2422,15 +2517,26 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
           stopActiveLabRun("管理员在房间内手动终止了本场实验");
         }
         const memberIds = io.sockets.adapter.rooms.get(roomId);
+        const dissolvedMemberSockets: Socket[] = [];
         if (memberIds) {
           for (const socketId of memberIds) {
             const s = io.sockets.sockets.get(socketId);
-            if (s && s.data.gameRoomId === roomId) delete s.data.gameRoomId;
+            if (s && s.data.gameRoomId === roomId) {
+              delete s.data.gameRoomId;
+              delete s.data.playerId;
+              if (!s.data.isSuperAdmin) dissolvedMemberSockets.push(s);
+            }
           }
         }
         io.to(roomId).emit("roomDissolved");
         revokeRoomInvites(io, roomId, "room_dissolved");
         delete rooms[roomId];
+        if (revokeRoomScopedMessages(roomId)) {
+          notifyAdminsOfficialMessagesChanged(io);
+        }
+        for (const s of dissolvedMemberSockets) {
+          emitOfficialMessagesToSocket(s);
+        }
         markRoomDissolved(roomId);
         forgetAiRoom(roomId);
         resetAutoHostState(roomId);

@@ -6,6 +6,8 @@ import {
   fetchAdminPlayerAccounts,
   resetAdminPlayerPassword,
 } from "./adminAccountsApi";
+import { createAdminOfficialMessage } from "./adminMessagesApi";
+import type { OfficialMessageLevel } from "../api/officialMessages";
 
 interface Props {
   onBack: () => void;
@@ -30,6 +32,11 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
   const [resetTarget, setResetTarget] = useState<AdminPlayerAccountItem | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [busyReset, setBusyReset] = useState(false);
+  const [msgTarget, setMsgTarget] = useState<AdminPlayerAccountItem | null>(null);
+  const [msgTitle, setMsgTitle] = useState("管理员通知");
+  const [msgContent, setMsgContent] = useState("");
+  const [msgLevel, setMsgLevel] = useState<OfficialMessageLevel>("normal");
+  const [busyMsg, setBusyMsg] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const load = useCallback(async (q: string) => {
@@ -77,6 +84,33 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
       setError(err instanceof Error ? err.message : "重置密码失败");
     } finally {
       setBusyReset(false);
+    }
+  };
+
+  const handleSendMessageSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!msgTarget || busyMsg) return;
+    setBusyMsg(true);
+    setError(null);
+    setToast(null);
+    try {
+      await createAdminOfficialMessage({
+        scope: "account",
+        kind: "direct",
+        level: msgLevel,
+        bannerPinned: msgLevel === "urgent",
+        title: msgTitle,
+        content: msgContent,
+        targetAccountId: msgTarget.id,
+        allowReactions: true,
+      });
+      setToast(`已向 @${msgTarget.username} 发送官方消息`);
+      setMsgTarget(null);
+      setMsgContent("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "发送消息失败");
+    } finally {
+      setBusyMsg(false);
     }
   };
 
@@ -205,7 +239,22 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
                     <td style={{ padding: "0.75rem 1rem", color: "var(--color-text-muted)" }}>
                       {formatTs(acc.createdAt)}
                     </td>
-                    <td style={{ padding: "0.75rem 1rem", textAlign: "right" }}>
+                    <td style={{ padding: "0.75rem 1rem", textAlign: "right", whiteSpace: "nowrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ marginRight: "0.4rem" }}
+                        onClick={() => {
+                          setMsgTarget(acc);
+                          setMsgTitle("管理员通知");
+                          setMsgContent("");
+                          setMsgLevel("normal");
+                          setError(null);
+                          setToast(null);
+                        }}
+                      >
+                        发消息
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -262,6 +311,65 @@ export const AdminPlayerAccounts: React.FC<Props> = ({ onBack }) => {
                 </button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busyReset}>
                   {busyReset ? "处理中…" : "确认重置"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {msgTarget && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="发送官方私信"
+          onClick={() => setMsgTarget(null)}
+        >
+          <div
+            className="modal-box"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "28rem", textAlign: "left" }}
+          >
+            <h3 style={{ margin: "0 0 0.45rem", color: "white" }}>
+              给 @{msgTarget.username}（{msgTarget.nickname}）发消息
+            </h3>
+            <p style={{ margin: "0 0 0.85rem", fontSize: uiRem(0.82), color: "var(--color-text-muted)" }}>
+              对方在线时立即收到，离线则会保留在对方的官方消息箱里。
+            </p>
+            <form onSubmit={(e) => void handleSendMessageSubmit(e)} style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+              <select
+                className="input"
+                value={msgLevel}
+                onChange={(e) => setMsgLevel(e.target.value as OfficialMessageLevel)}
+              >
+                <option value="normal">普通私信（进入官方消息箱）</option>
+                <option value="urgent">紧急提醒（额外在顶部显示横幅）</option>
+              </select>
+              <input
+                type="text"
+                className="input"
+                value={msgTitle}
+                onChange={(e) => setMsgTitle(e.target.value)}
+                placeholder="消息标题（最多 60 字）"
+                maxLength={60}
+                required
+              />
+              <textarea
+                className="input"
+                rows={4}
+                value={msgContent}
+                onChange={(e) => setMsgContent(e.target.value)}
+                placeholder="输入私信正文…"
+                maxLength={1000}
+                required
+              />
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMsgTarget(null)}>
+                  取消
+                </button>
+                <button type="submit" className="btn btn-gold btn-sm" disabled={busyMsg}>
+                  {busyMsg ? "发送中…" : "发送消息"}
                 </button>
               </div>
             </form>

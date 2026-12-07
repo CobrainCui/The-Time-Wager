@@ -13,6 +13,7 @@ import { PlayerAuthModal } from "../components/PlayerAuthModal";
 import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
+import { OfficialInboxTrigger } from "../components/OfficialMessagesLayer";
 import {
   OnlinePlayersPanel,
   loadGuestOnlineVisible,
@@ -82,6 +83,9 @@ interface Props {
   /** 预留：大厅不再依赖对局状态 */
   game?: unknown;
   tagImages?: Record<string, number>;
+  officialUnreadCount?: number;
+  onOpenOfficialInbox?: () => void;
+  onAuthChanged?: () => void;
 }
 
 /** 中央天平徽记 */
@@ -113,7 +117,12 @@ const ScaleEmblem: React.FC = () => (
   </svg>
 );
 
-export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
+export const Lobby: React.FC<Props> = ({
+  tagImages = {},
+  officialUnreadCount = 0,
+  onOpenOfficialInbox,
+  onAuthChanged,
+}) => {
   const invitedRoom = normalizeRoomCode(
     new URLSearchParams(window.location.search).get("room") || ""
   );
@@ -418,10 +427,28 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     setAuthModalOpen(true);
   };
 
-  const openExhibition = (tab: ExhibitionTab = "exhibition") => {
-    setExhibitionTab(tab);
-    navigateTo("exhibition");
-  };
+  const openExhibition = useCallback(
+    (tab: ExhibitionTab = "exhibition") => {
+      setExhibitionTab(tab);
+      navigateTo("exhibition");
+    },
+    [navigateTo]
+  );
+
+  useEffect(() => {
+    const onLobbyAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === "go_play") {
+        navigateTo("play");
+      } else if (detail?.type === "open_exhibition") {
+        openExhibition("exhibition");
+      } else if (detail?.type === "open_feedback") {
+        setFeedbackOpen(true);
+      }
+    };
+    window.addEventListener("gydd:lobby-action", onLobbyAction);
+    return () => window.removeEventListener("gydd:lobby-action", onLobbyAction);
+  }, [navigateTo, openExhibition]);
 
   const confirmQuickLogout = () => {
     setLogoutConfirmOpen(false);
@@ -430,6 +457,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
     setGuestDiscoverable(false);
     setAccount(null);
     socket.emit("presenceSync", { guestName: name.trim(), guestVisible: false });
+    onAuthChanged?.();
     showToast("已退出登录，当前为游客模式", "info");
   };
 
@@ -478,6 +506,13 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
 
   const renderTopAccountBar = () => (
     <div className="lobby-topbar-account">
+      {onOpenOfficialInbox && (
+        <OfficialInboxTrigger
+          variant="lobby"
+          unreadCount={officialUnreadCount}
+          onClick={onOpenOfficialInbox}
+        />
+      )}
       {isOnlineVisible && (
         <button
           type="button"
@@ -553,6 +588,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
               guestName: name.trim(),
               guestVisible: false,
             });
+            onAuthChanged?.();
           }}
           onRequestLogin={(tab = "login", notice) => openLoginModal(tab, notice ?? null)}
           onBackHome={() => navigateTo("home")}
@@ -823,6 +859,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
           socket.emit("presenceSync", {
             playerAuthToken: getPlayerAuthToken() ?? undefined,
           });
+          onAuthChanged?.();
           showToast(
             mode === "register"
               ? `🎉 注册成功！欢迎你，${acc.nickname}`
@@ -838,6 +875,7 @@ export const Lobby: React.FC<Props> = ({ tagImages = {} }) => {
             guestName: name.trim(),
             guestVisible: false,
           });
+          onAuthChanged?.();
         }}
       />
       <ConfirmDialog

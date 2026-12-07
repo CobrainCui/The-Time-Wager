@@ -6,6 +6,7 @@ import { AdminView } from "../views/AdminView";
 import { AdminImageManager } from "./AdminImageManager";
 import { AdminSessionHistory } from "./AdminSessionHistory";
 import { AdminPlayerAccounts } from "./AdminPlayerAccounts";
+import { AdminOfficialMessages } from "./AdminOfficialMessages";
 import { ProductSessionPage } from "./ProductSessionPage";
 import AdminFeedback from "./AdminFeedback";
 import { AdminLab } from "./lab/AdminLab";
@@ -19,9 +20,10 @@ import { ConnectionGate } from "../components/ConnectionGate";
 import { handleServerClientUpdateRequired } from "../bootstrapAppUpdate";
 import { useSocketConnection } from "../hooks/useSocketConnection";
 import { adminApiUrl } from "./adminFetch";
+import { AdminHomeHeader } from "./AdminHomeHeader";
 
 type AuthState = "connecting" | "login" | "authenticated";
-type AdminScreen = "rooms" | "images" | "sessions" | "feedback" | "lab" | "accounts";
+type AdminScreen = "rooms" | "images" | "sessions" | "feedback" | "lab" | "accounts" | "messages";
 
 interface AdminRoomSummary {
   roomId: string;
@@ -442,6 +444,11 @@ export default function AdminApp() {
         <AdminFeedback onBack={() => setAdminScreen("rooms")} />
       ) : adminScreen === "accounts" ? (
         <AdminPlayerAccounts onBack={() => setAdminScreen("rooms")} />
+      ) : adminScreen === "messages" ? (
+        <AdminOfficialMessages
+          activeRooms={adminRoomList}
+          onBack={() => setAdminScreen("rooms")}
+        />
       ) : adminScreen === "sessions" ? (
         activeProductSession ? (
           <ProductSessionPage
@@ -483,71 +490,11 @@ export default function AdminApp() {
         />
       ) : (
         <div style={{ minHeight: "100vh", background: "#070b14", padding: "2rem 1.5rem" }}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "flex-start",
-              marginBottom: "2rem",
-              flexWrap: "wrap",
-              gap: "1rem",
-            }}
-          >
-            <div>
-              <h1 style={{ fontSize: "2.5rem", fontWeight: 900, color: "#fbbf24", marginBottom: "0.375rem" }}>
-                管理控制台
-              </h1>
-              <p style={{ color: "var(--color-text-muted)", fontSize: uiRem(0.9) }}>
-                当前活跃房间 ({adminRoomList.length})
-              </p>
-            </div>
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{
-                  background: "rgba(16,185,129,0.16)",
-                  border: "1px solid rgba(16,185,129,0.45)",
-                  color: "#6ee7b7",
-                  fontWeight: 700,
-                }}
-                onClick={() => setAdminScreen("lab")}
-              >
-                🧪 6AI 实验室
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setAdminScreen("feedback")}
-              >
-                玩家评价
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setAdminScreen("sessions")}
-              >
-                历史场次
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setAdminScreen("accounts")}
-              >
-                玩家账号
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setAdminScreen("images")}
-              >
-                图片资源管理
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={handleLogout}>
-                退出登录
-              </button>
-            </div>
-          </div>
+          <AdminHomeHeader
+            activeRoomCount={adminRoomList.length}
+            onNavigate={(target) => setAdminScreen(target)}
+            onLogout={handleLogout}
+          />
 
           <div
             style={{

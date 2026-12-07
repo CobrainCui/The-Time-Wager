@@ -20,6 +20,7 @@ import { BuffInvestmentSplit } from "./components/BuffInvestmentSplit";
 import { RuleAgentChat } from "./components/ruleAgent/RuleAgentChat";
 import { FeedbackWall } from "./components/feedback/FeedbackWall";
 import { InGameIssueModal } from "./components/feedback/InGameIssueModal";
+import { OfficialInboxTrigger } from "./components/OfficialMessagesLayer";
 import type { IssueContext } from "./api/feedback";
 import { isAiPlayer } from "./utils/isAiPlayer";
 import { useMediaQuery } from "./hooks/useMediaQuery";
@@ -210,6 +211,9 @@ interface Props {
   contained?: boolean;
   /** 初始展开的侧栏标签（如实验室只读视角默认打开个人战报） */
   defaultSidebarPanel?: PlayerSidebarPanel;
+  /** 官方消息箱未读数与打开回调 */
+  officialUnreadCount?: number;
+  onOpenOfficialInbox?: () => void;
 }
 
 export default function GameRoom({
@@ -227,6 +231,8 @@ export default function GameRoom({
   hidePlayerChat = false,
   contained = false,
   defaultSidebarPanel = null,
+  officialUnreadCount = 0,
+  onOpenOfficialInbox,
 }: Props) {
   const uiLocked = embed || readOnly;
   const [sidebarPanel, setSidebarPanel] = useState<PlayerSidebarPanel>(defaultSidebarPanel);
@@ -479,8 +485,15 @@ export default function GameRoom({
       }`}
       style={!contained && !useSplitScroll ? { minHeight: embed ? undefined : "100vh" } : undefined}
     >
-      {(onExit || (isPausablePhase && canControlPause)) && (
+      {!embed && (onExit || onOpenOfficialInbox || (isPausablePhase && canControlPause)) && (
         <div className="game-room-top-actions">
+          {onOpenOfficialInbox && (
+            <OfficialInboxTrigger
+              variant="ingame"
+              unreadCount={officialUnreadCount}
+              onClick={onOpenOfficialInbox}
+            />
+          )}
           {isPausablePhase && canControlPause && (
             <button
               type="button"
