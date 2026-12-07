@@ -17,6 +17,10 @@ import {
   MAX_AI_PLAYER_SLOTS,
   resolveAiModelConfigForSlot,
 } from "../dist/ai/aiConfig.js";
+import {
+  isRuleAgentEnabled,
+  resolveRuleAgentConfigMeta,
+} from "../dist/logic/ruleAgent.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, "..");
@@ -55,17 +59,20 @@ async function pingConfig(slot, cfg) {
           { role: "system", content: "只回复两个字符：ok" },
           { role: "user", content: "ping" },
         ],
+        ...(cfg.extraParams ?? {}),
       },
       { timeout: 20_000 }
     );
+    const label = typeof slot === "number" ? `座位 ${slot}` : slot;
     const text = (res.choices?.[0]?.message?.content ?? "").trim().slice(0, 40);
     console.log(
-      `  座位 ${slot}: ✅ 调用成功（${Date.now() - startedAt}ms）返回：${text || "（空）"}`
+      `  ${label}: ✅ 调用成功（${Date.now() - startedAt}ms）返回：${text || "（空）"}`
     );
     return true;
   } catch (error) {
+    const label = typeof slot === "number" ? `座位 ${slot}` : slot;
     const message = error instanceof Error ? error.message : String(error);
-    console.log(`  座位 ${slot}: ❌ 调用失败：${message.slice(0, 200)}`);
+    console.log(`  ${label}: ❌ 调用失败：${message.slice(0, 200)}`);
     return false;
   }
 }
@@ -89,9 +96,29 @@ async function main() {
   console.log("─".repeat(72));
 
   const configured = rows.filter((r) => r.cfg);
-  if (configured.length === 0) {
+  const ruleEnabled = isRuleAgentEnabled();
+  const ruleMeta = resolveRuleAgentConfigMeta();
+  console.log("");
+  console.log("规则助手配置：");
+  if (!ruleEnabled) {
+    console.log("  状态: ⚠️ 已关闭 (RULE_AGENT_ENABLED=false)");
+  } else if (!ruleMeta.config) {
+    console.log("  状态: ❌ 未配置有效 API Key");
+  } else {
+    console.log(
+      `  来源: ${ruleMeta.source} | 硅基流动: ${ruleMeta.isSiliconFlow ? "✅ 是" : "⚠️ 否"} | 模型: ${ruleMeta.config.model}`
+    );
+    console.log(`  Key   : ${maskKey(ruleMeta.config.apiKey)}`);
+    console.log(`  BaseURL: ${ruleMeta.config.baseURL ?? "（OpenAI 官方默认）"}`);
+    if (ruleMeta.overridesSiliconFlow) {
+      console.log("  ⚠️ 警告：RULE_AGENT_API_KEY 正在覆盖 SILICONFLOW_API_KEY！");
+    }
+  }
+  console.log("─".repeat(72));
+
+  if (configured.length === 0 && !ruleMeta.config) {
     console.log("没有任何座位配置了 Key：游戏仍可运行，但 AI 全部走本地策略。");
-    console.log("请在 server/.env 填写 AI_API_KEY（共享）或 AI_PLAYER_1_API_KEY … AI_PLAYER_5_API_KEY。");
+    console.log("请在 server/.env 填写 SILICONFLOW_API_KEY 或 AI_API_KEY。");
     return;
   }
 
@@ -101,10 +128,19 @@ async function main() {
   }
 
   console.log("");
-  console.log("开始实际调用（每个座位一次，消耗极少量 token）...");
+  console.log("开始实际调用（每个座位及规则助手各一次，消耗极少量 token）...");
   let failed = 0;
   for (const { slot, cfg } of configured) {
     if (!(await pingConfig(slot, cfg))) failed += 1;
+  }
+  if (ruleEnabled && ruleMeta.config) {
+    if (
+      !(await pingConfig("规则助手", {
+        ...ruleMeta.config,
+      }))
+    ) {
+      failed += 1;
+    }
   }
   console.log("");
   if (failed > 0) {

@@ -35,6 +35,7 @@ import { BuffDescText } from "../utils/buffDescEmphasis";
 import { SIDEBAR_PROJECT_TYPES_RULE_LEAD } from "../config/tutorialProjectTypes";
 import { ProjectTypeLabel } from "./help/ProjectTypeLabel";
 import { PlayerSettlementHistory } from "./PlayerSettlementHistory";
+import { RuleAgentIcon } from "./icons/RuleAgentIcon";
 
 export type PlayerSidebarPanel = null | PlayerSidebarPanelId;
 
@@ -55,6 +56,10 @@ interface Props {
   contained?: boolean;
   /** 局中反馈入口回调 */
   onOpenIssueFeedback?: () => void;
+  /** 局中规则助手入口（与指南并列放在左侧竖栏） */
+  showRuleAgent?: boolean;
+  ruleAgentOpen?: boolean;
+  onToggleRuleAgent?: () => void;
 }
 
 const thStyle: React.CSSProperties = {
@@ -245,6 +250,9 @@ export const PlayerGameHelp: React.FC<Props> = ({
   embedInTutorial = false,
   contained = false,
   onOpenIssueFeedback,
+  showRuleAgent = false,
+  ruleAgentOpen = false,
+  onToggleRuleAgent,
 }) => {
   const open = panel !== null;
   const feedLength = game.publicFeed?.length ?? 0;
@@ -862,6 +870,25 @@ export const PlayerGameHelp: React.FC<Props> = ({
               </button>
             );
           })}
+          {showRuleAgent && onToggleRuleAgent && !embedInTutorial && !contained && (
+            <button
+              type="button"
+              className={`player-help-activity-item player-help-activity-item--agent${
+                ruleAgentOpen ? " player-help-activity-item--active" : ""
+              }`}
+              aria-label="打开规则助手"
+              aria-pressed={ruleAgentOpen}
+              title="AI 规则助手（随时提问）"
+              onClick={onToggleRuleAgent}
+            >
+              <span className="player-help-activity-icon" aria-hidden>
+                <RuleAgentIcon size={22} />
+              </span>
+              <span className="player-help-activity-label player-help-activity-label--agent">
+                规则助手
+              </span>
+            </button>
+          )}
           {onOpenIssueFeedback && !embedInTutorial && !contained && (
             <button
               type="button"

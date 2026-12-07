@@ -393,6 +393,18 @@ export interface ProductAiDecision {
   latencyMs?: number;
 }
 
+/** 等待房公开招人召集令 */
+export interface RoomRecruitment {
+  message: string;
+  tags: string[];
+  publisherPlayerId: string;
+  publisherName: string;
+  publisherEquippedTag: EquippedTagView | null;
+  publishedAt: number;
+  expiresAt: number;
+  lastSummonAt?: number;
+}
+
 export interface GameState {
   roomId: string;
   /** 本局 session id：新一局会变化，用于清空上一局的聊天/交易视图 */
@@ -454,6 +466,8 @@ export interface GameState {
   aiDifficulty?: "easy" | "normal" | "hard";
   /** 房主手动取消了 30 秒自动开局（想等朋友） */
   autoStartCancelled?: boolean;
+  /** 等待房公开招人公告 */
+  recruitment?: RoomRecruitment;
 
   /** 严格 Agent 模式：AI 模型故障（仅管理端上帝视图下发） */
   aiFailures?: Record<string, AiAgentFailure>;

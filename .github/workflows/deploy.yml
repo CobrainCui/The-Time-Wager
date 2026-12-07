@@ -34,7 +34,7 @@ jobs:
         cd server
         npm ci
         npm test
-        zip -r ../server_upload.zip dist/* package.json package-lock.json .env.example gameInstruction
+        zip -r ../server_upload.zip dist/* package.json package-lock.json .env.example gameInstruction scripts/check-ai-config.mjs scripts/check-rule-agent.mjs
 
     - name: Copy files via SCP
       uses: appleboy/scp-action@v0.1.7

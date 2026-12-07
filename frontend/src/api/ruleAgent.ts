@@ -13,18 +13,22 @@ export interface RuleAgentTurn {
   role: "user" | "assistant";
   content: string;
   guardrail?: RuleAgentGuardKind;
+  followUps?: string[];
 }
 
 export interface RuleAgentChatResponse {
   relevant: boolean;
   reply: string;
   guardrail?: RuleAgentGuardKind;
+  followUps?: string[];
 }
 
 export interface RuleAgentHealth {
   configured: boolean;
   /** 服务端代码开关：false 时入口应完全不显示 */
   enabled: boolean;
+  /** 后端按真实首轮提问热度动态更新的 Top-3 推荐问题 */
+  suggestedQuestions: string[];
 }
 
 /** 每次携带的可见对话上限（等价于原 CLI 智能体的记忆窗口，防止提示词过长） */
@@ -51,7 +55,8 @@ export async function askRuleAgent(
           (m) =>
             !(m.role === "assistant" && LOCAL_ERROR_PREFIXES.some((p) => m.content.startsWith(p)))
         )
-        .slice(-MAX_HISTORY_TURNS),
+        .slice(-MAX_HISTORY_TURNS)
+        .map((m) => ({ role: m.role, content: m.content })),
       question,
     }),
   });
@@ -71,10 +76,17 @@ export async function askRuleAgent(
 export async function fetchRuleAgentHealth(): Promise<RuleAgentHealth> {
   try {
     const res = await fetch("/api/rule-agent/health");
-    if (!res.ok) return { configured: false, enabled: false };
+    if (!res.ok) return { configured: false, enabled: false, suggestedQuestions: [] };
     const data = (await res.json()) as Partial<RuleAgentHealth>;
-    return { configured: !!data.configured, enabled: data.enabled !== false };
+    const suggestedQuestions = Array.isArray(data.suggestedQuestions)
+      ? data.suggestedQuestions.filter((q): q is string => typeof q === "string" && q.trim().length > 0).slice(0, 3)
+      : [];
+    return {
+      configured: !!data.configured,
+      enabled: data.enabled !== false,
+      suggestedQuestions,
+    };
   } catch {
-    return { configured: false, enabled: false };
+    return { configured: false, enabled: false, suggestedQuestions: [] };
   }
 }

@@ -17,7 +17,8 @@ import { LighterBurnConfirmModal } from "./components/LighterBurnConfirmModal";
 import { PlayerGameHelp, PlayerSidebarPanel } from "./components/PlayerGameHelp";
 import { LeaveGameButton } from "./components/LeaveGameButton";
 import { BuffInvestmentSplit } from "./components/BuffInvestmentSplit";
-import { RuleAgentChat } from "./components/ruleAgent/RuleAgentChat";
+import { RuleAgentChat, useRuleAgentGate } from "./components/ruleAgent/RuleAgentChat";
+import { TUTORIAL_SLIDES } from "./tutorialData";
 import { FeedbackWall } from "./components/feedback/FeedbackWall";
 import { InGameIssueModal } from "./components/feedback/InGameIssueModal";
 import { OfficialInboxTrigger } from "./components/OfficialMessagesLayer";
@@ -236,6 +237,8 @@ export default function GameRoom({
 }: Props) {
   const uiLocked = embed || readOnly;
   const [sidebarPanel, setSidebarPanel] = useState<PlayerSidebarPanel>(defaultSidebarPanel);
+  const [ruleAgentOpen, setRuleAgentOpen] = useState(false);
+  const ruleAgentGate = useRuleAgentGate();
   const [investmentPrefill, setInvestmentPrefill] = useState<Record<number, number>>({});
   const [issueFeedbackOpen, setIssueFeedbackOpen] = useState(false);
   const [publicFeedbackOpen, setPublicFeedbackOpen] = useState(false);
@@ -482,7 +485,7 @@ export default function GameRoom({
     <div
       className={`game-room-shell${contained ? " game-room-shell--contained" : ""}${
         useSplitScroll ? " game-room-shell--split-scroll" : ""
-      }`}
+      }${isGamePaused ? " game-room-shell--paused" : ""}`}
       style={!contained && !useSplitScroll ? { minHeight: embed ? undefined : "100vh" } : undefined}
     >
       {!embed && (onExit || onOpenOfficialInbox || (isPausablePhase && canControlPause)) && (
@@ -527,6 +530,9 @@ export default function GameRoom({
           overlayWhenOpen={!contained && helpOverlayOnOpen}
           contained={contained}
           onOpenIssueFeedback={!uiLocked ? openIssueFeedback : undefined}
+          showRuleAgent={!embed && !readOnly && ruleAgentGate.known && ruleAgentGate.enabled}
+          ruleAgentOpen={ruleAgentOpen}
+          onToggleRuleAgent={() => setRuleAgentOpen((v) => !v)}
         />
       )}
       <div
@@ -546,7 +552,19 @@ export default function GameRoom({
             onSuspendToLobby={onSuspendToLobby}
           />
         )}
-        {!embed && !readOnly && <RuleAgentChat />}
+        {!embed && !readOnly && (
+          <RuleAgentChat
+            mode={showHelpSidebar ? "embedded-trigger" : "rail-dock"}
+            open={ruleAgentOpen}
+            onOpenChange={setRuleAgentOpen}
+            hasGuideSidebar={showHelpSidebar}
+            highlight={
+              game.phase === "TUTORIAL" &&
+              ((game.tutorialStep ?? 0) === 0 ||
+                (game.tutorialStep ?? 0) === TUTORIAL_SLIDES.length - 1)
+            }
+          />
+        )}
         {!embed && showTransactionOverlay && game.phase !== "COMMUNITY_NAMING" && (
           <PlayerChatSystem game={game} me={me} tagImages={tagImages} readOnly={readOnly} />
         )}

@@ -7,6 +7,7 @@ import {
   countAiPlayers,
   fillAiPlayers,
   removeAiPlayer,
+  renameAiPlayer,
   setAiPlayerModel,
 } from "./aiRoster.js";
 import { buildFallbackInvestmentPlan, chooseAuctionAction, sanitizeInvestmentPlan } from "./aiPolicy.js";
@@ -1138,4 +1139,52 @@ test("AI difficulty gaps separate thinking budget, memory window, and prompt coa
   assert.match(easyPrompt, /休闲风格/);
   assert.ok(!easyPrompt.includes("大师局势读盘"));
   assert.match(hardPrompt, /大师局势读盘/);
+});
+
+test("renameAiPlayer supports reroll and custom names in ROOM_WAITING with proper guards", () => {
+  const { game, human, ai } = makeGame();
+
+  // 非等待阶段禁止改名
+  const blockedPhase = renameAiPlayer(game, ai.id, { mode: "reroll" });
+  assert.equal(blockedPhase.ok, false);
+
+  game.phase = "ROOM_WAITING";
+
+  // 不能对真人使用
+  const notAi = renameAiPlayer(game, human.id, { mode: "custom", name: "新名字" });
+  assert.equal(notAi.ok, false);
+
+  // 重抽会换到一个不与真人/当前AI冲突的新名字
+  const oldName = ai.name;
+  const rerolled = renameAiPlayer(game, ai.id, { mode: "reroll" });
+  assert.equal(rerolled.ok, true);
+  if (rerolled.ok) {
+    assert.notEqual(rerolled.newName, oldName);
+    assert.notEqual(rerolled.newName, human.name);
+    assert.equal(ai.name, rerolled.newName);
+  }
+
+  // 自定义改名：只拦截与本局其他玩家重名、空名、超长
+  const dup = renameAiPlayer(game, ai.id, { mode: "custom", name: human.name });
+  assert.equal(dup.ok, false);
+
+  const empty = renameAiPlayer(game, ai.id, { mode: "custom", name: "   " });
+  assert.equal(empty.ok, false);
+
+  const tooLong = renameAiPlayer(game, ai.id, { mode: "custom", name: "一二三四五六七八九十甲乙丙" });
+  assert.equal(tooLong.ok, false);
+
+  // 名字池里的名字、与旧名相同都允许
+  const poolName = renameAiPlayer(game, ai.id, { mode: "custom", name: AI_NICKNAME_POOL[0] });
+  assert.equal(poolName.ok, true);
+  const sameAsOld = renameAiPlayer(game, ai.id, { mode: "custom", name: AI_NICKNAME_POOL[0] });
+  assert.equal(sameAsOld.ok, true);
+
+  // 合法自定义名字成功生效
+  const customOk = renameAiPlayer(game, ai.id, { mode: "custom", name: "  摸鱼冠军  " });
+  assert.equal(customOk.ok, true);
+  if (customOk.ok) {
+    assert.equal(customOk.newName, "摸鱼冠军");
+    assert.equal(ai.name, "摸鱼冠军");
+  }
 });

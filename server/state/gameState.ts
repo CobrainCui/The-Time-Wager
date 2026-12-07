@@ -572,6 +572,19 @@ export interface SettlementProjectResult {
   playerGains: Record<string, GainBreakdown>;
 }
 
+/** 等待房公开招人召集令 */
+export interface RoomRecruitment {
+  message: string;
+  tags: string[];
+  publisherPlayerId: string;
+  publisherAccountId: string;
+  publisherName: string;
+  publisherEquippedTag: EquippedTagView | null;
+  publishedAt: number;
+  expiresAt: number;
+  lastSummonAt?: number;
+}
+
 export interface GameState {
   roomId: string;
   players: Player[];
@@ -694,6 +707,8 @@ export interface GameState {
   aiDifficulty?: AiDifficulty;
   /** 等待房不再自动开局；保留字段兼容旧局 */
   autoStartCancelled?: boolean;
+  /** 等待房公开招人公告（满人/开局/过期自动清空） */
+  recruitment?: RoomRecruitment;
 
   // === 安全约束（人本 AI 原则） ===
   /** 危机窗口截止时间；窗口内 AI 不闲聊，只允许固定安全回复 */

@@ -29,6 +29,12 @@ interface AdminRoomSummary {
   roomId: string;
   playerCount: number;
   phase: string;
+  recruitment?: {
+    message: string;
+    tags: string[];
+    publisherName: string;
+    expiresAt: number;
+  };
 }
 
 const AUTH_TIMEOUT_MS = 15_000;
@@ -528,6 +534,37 @@ export default function AdminApp() {
                   <div>人数：{room.playerCount} / 6</div>
                   <div>阶段：{ADMIN_PHASE_NAMES[room.phase] || room.phase}</div>
                 </div>
+                {room.recruitment && (
+                  <div
+                    style={{
+                      marginBottom: "1rem",
+                      padding: "0.65rem 0.75rem",
+                      borderRadius: "0.75rem",
+                      background: "rgba(16,185,129,0.08)",
+                      border: "1px solid rgba(16,185,129,0.28)",
+                      fontSize: uiRem(0.76),
+                      color: "#a7f3d0",
+                    }}
+                  >
+                    <div style={{ fontWeight: 800, marginBottom: "0.25rem" }}>
+                      📣 招人中（{room.recruitment.publisherName}）
+                    </div>
+                    {(room.recruitment.tags.length > 0 || room.recruitment.message) && (
+                      <div style={{ color: "#cbd5e1", marginBottom: "0.45rem" }}>
+                        {room.recruitment.tags.join(" · ")}
+                        {room.recruitment.tags.length > 0 && room.recruitment.message ? "：" : ""}
+                        {room.recruitment.message}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => socket.emit("adminClearRoomRecruit", { roomId: room.roomId })}
+                    >
+                      撤下招人
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSpectate(room.roomId)}

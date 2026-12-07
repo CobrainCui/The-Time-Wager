@@ -26,6 +26,10 @@ import {
   SILICONFLOW_DEFAULT_BASE_URL,
   SILICONFLOW_PLACEHOLDER_KEY,
 } from "../lab/siliconflowModels.js";
+import {
+  getTopStarterQuestions,
+  recordFirstTurnQuestion,
+} from "../state/ruleAgentFaqStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,6 +56,22 @@ export interface RuleAgentLlmConfig {
   baseURL?: string;
   model: string;
   extraParams: Record<string, unknown>;
+}
+
+export type RuleAgentKeySource =
+  | "RULE_AGENT_API_KEY"
+  | "SILICONFLOW_API_KEY"
+  | "AI_API_KEY"
+  | "DEEPSEEK_API_KEY"
+  | "OPENAI_API_KEY"
+  | null;
+
+export interface RuleAgentConfigMeta {
+  config: RuleAgentLlmConfig | null;
+  source: RuleAgentKeySource;
+  isSiliconFlow: boolean;
+  /** 当 RULE_AGENT_API_KEY 抢占了有效 SILICONFLOW_API_KEY 的优先级时为 true */
+  overridesSiliconFlow: boolean;
 }
 
 function firstNonEmpty(...values: Array<string | undefined>): string {
@@ -87,12 +107,13 @@ function computeExtraParams(baseURL?: string): Record<string, unknown> {
   return {};
 }
 
-export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
+export function resolveRuleAgentConfigMeta(): RuleAgentConfigMeta {
   const ruleKey = firstNonEmpty(process.env.RULE_AGENT_API_KEY);
   const sfKey = firstNonEmpty(process.env.SILICONFLOW_API_KEY);
   const aiKey = firstNonEmpty(process.env.AI_API_KEY);
   const deepseekKey = firstNonEmpty(process.env.DEEPSEEK_API_KEY);
   const openaiKey = firstNonEmpty(process.env.OPENAI_API_KEY);
+  const hasValidSfKey = Boolean(sfKey && !isPlaceholderKey(sfKey));
 
   if (ruleKey && !isPlaceholderKey(ruleKey)) {
     const sfOrAiBase = firstNonEmpty(process.env.SILICONFLOW_BASE_URL, process.env.AI_BASE_URL);
@@ -106,14 +127,19 @@ export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
       isSf ? SILICONFLOW_RULE_AGENT_MODEL : DEEPSEEK_MODEL
     );
     return {
-      apiKey: ruleKey,
-      baseURL,
-      model,
-      extraParams: computeExtraParams(baseURL),
+      config: {
+        apiKey: ruleKey,
+        baseURL,
+        model,
+        extraParams: computeExtraParams(baseURL),
+      },
+      source: "RULE_AGENT_API_KEY",
+      isSiliconFlow: isSf,
+      overridesSiliconFlow: hasValidSfKey,
     };
   }
 
-  if (sfKey && !isPlaceholderKey(sfKey)) {
+  if (hasValidSfKey) {
     const baseURL =
       firstNonEmpty(
         process.env.RULE_AGENT_BASE_URL,
@@ -126,10 +152,15 @@ export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
       isSf ? SILICONFLOW_RULE_AGENT_MODEL : SILICONFLOW_RULE_AGENT_MODEL
     );
     return {
-      apiKey: sfKey,
-      baseURL,
-      model,
-      extraParams: computeExtraParams(baseURL),
+      config: {
+        apiKey: sfKey,
+        baseURL,
+        model,
+        extraParams: computeExtraParams(baseURL),
+      },
+      source: "SILICONFLOW_API_KEY",
+      isSiliconFlow: isSf,
+      overridesSiliconFlow: false,
     };
   }
 
@@ -144,10 +175,15 @@ export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
       isSf ? SILICONFLOW_RULE_AGENT_MODEL : firstNonEmpty(process.env.AI_MODEL, "gpt-4o")
     );
     return {
-      apiKey: aiKey,
-      baseURL,
-      model,
-      extraParams: computeExtraParams(baseURL),
+      config: {
+        apiKey: aiKey,
+        baseURL,
+        model,
+        extraParams: computeExtraParams(baseURL),
+      },
+      source: "AI_API_KEY",
+      isSiliconFlow: isSf,
+      overridesSiliconFlow: false,
     };
   }
 
@@ -157,10 +193,15 @@ export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
       DEEPSEEK_BASE_URL;
     const model = firstNonEmpty(process.env.RULE_AGENT_MODEL, DEEPSEEK_MODEL);
     return {
-      apiKey: deepseekKey,
-      baseURL,
-      model,
-      extraParams: computeExtraParams(baseURL),
+      config: {
+        apiKey: deepseekKey,
+        baseURL,
+        model,
+        extraParams: computeExtraParams(baseURL),
+      },
+      source: "DEEPSEEK_API_KEY",
+      isSiliconFlow: false,
+      overridesSiliconFlow: false,
     };
   }
 
@@ -169,14 +210,28 @@ export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
       firstNonEmpty(process.env.RULE_AGENT_BASE_URL, process.env.OPENAI_BASE_URL) || undefined;
     const model = firstNonEmpty(process.env.RULE_AGENT_MODEL, process.env.OPENAI_MODEL, "gpt-4o");
     return {
-      apiKey: openaiKey,
-      baseURL,
-      model,
-      extraParams: computeExtraParams(baseURL),
+      config: {
+        apiKey: openaiKey,
+        baseURL,
+        model,
+        extraParams: computeExtraParams(baseURL),
+      },
+      source: "OPENAI_API_KEY",
+      isSiliconFlow: (baseURL ?? "").toLowerCase().includes("siliconflow"),
+      overridesSiliconFlow: false,
     };
   }
 
-  return null;
+  return {
+    config: null,
+    source: null,
+    isSiliconFlow: false,
+    overridesSiliconFlow: false,
+  };
+}
+
+export function resolveRuleAgentConfig(): RuleAgentLlmConfig | null {
+  return resolveRuleAgentConfigMeta().config;
 }
 
 export function isRuleAgentConfigured(): boolean {
@@ -247,6 +302,27 @@ function readKnowledge(name: string): string {
   } catch {
     return "";
   }
+}
+
+export interface RuleAgentKnowledgeFileStatus {
+  name: string;
+  exists: boolean;
+  bytes: number;
+  path: string;
+}
+
+/** 列出规则助手依赖的全部知识库文件及其状态（供自检工具使用） */
+export function listRuleAgentKnowledgeFiles(): RuleAgentKnowledgeFileStatus[] {
+  const allNames = [...Object.keys(KNOWLEDGE), AGENT_PROMPT_FILE, GUIDE_FILE];
+  return allNames.map((name) => {
+    const filePath = kbPath(name);
+    try {
+      const stat = fs.statSync(filePath);
+      return { name, exists: stat.isFile() && stat.size > 0, bytes: stat.size, path: filePath };
+    } catch {
+      return { name, exists: false, bytes: 0, path: filePath };
+    }
+  });
 }
 
 interface Heading {
@@ -467,7 +543,7 @@ const JUDGE_PROMPT =
   "【第二步 · 实体核实】把问题指向的对象，逐一对照下面的游戏实体清单，确认它是否真的存在于本游戏中。\n\n" +
   `【游戏的真实范围】\n${entityHint()}\n` +
   "机制类内容同样算游戏内容：开局与回合流程、精力与财富、项目投资与回报、超投惩罚、结算与排名奖励、" +
-  "拍卖与竞价、道具使用与拍卖场次、主持与 AI、人格分析、咖啡与彩票玩法、时代加成、人数与时长、获胜条件。\n\n" +
+  "拍卖与竞价、道具使用与拍卖场次、主持与 AI（含 AI 难度）、局中暂停与继续、招人与在线邀请、个人展馆与称号、终局复盘、人格分析、咖啡与彩票玩法、时代加成、人数与时长、获胜条件。\n\n" +
   "【判定规则】\n" +
   "1. 问题指向的对象在清单内，或问的是上列机制 → 相关。\n" +
   "2. 承接上文的追问（用「它/这个/第二个」指代，或省略主语），且上下文能唯一确定指代对象 → 相关。\n" +
@@ -545,6 +621,21 @@ const GAME_TERMS = [
   "主持",
   "教程",
   "指南",
+  "暂停",
+  "继续",
+  "离线",
+  "邀请",
+  "招人",
+  "展馆",
+  "称号",
+  "徽章",
+  "难度",
+  "复盘",
+  "账号",
+  "登录",
+  "注册",
+  "再来一局",
+  "房主",
 ];
 
 function looksGameRelated(question: string): boolean {
@@ -560,33 +651,145 @@ const IDENTITY_OR_HELP_RE =
 const THANKS_OR_BYE_RE =
   /^(?:谢谢(?:你|啦|了)?|多谢|非常感谢|感谢|thx|thanks?(?:\s+you)?|ty|拜拜|再见|bye+|goodbye|辛苦了?|明白啦?|懂了|好的?谢谢)$/i;
 
+export interface RuleAgentGreetingMatch {
+  reply: string;
+  followUps?: string[];
+}
+
 /**
- * 识别纯打招呼 / 问候 / 询问助手用途 / 道谢告别，返回热情友好的固定引导回复；
+ * 识别纯打招呼 / 问候 / 询问助手用途 / 道谢告别，返回友好引导与可点击快捷问题；
  * 仅在纯礼貌短句时触发，一旦夹带具体问题则交给正常规则流程处理。
  */
-export function matchRuleAgentGreeting(rawQuestion: string): string | null {
+export function matchRuleAgentGreetingWithFollowUps(
+  rawQuestion: string
+): RuleAgentGreetingMatch | null {
   const normalized = rawQuestion
     .trim()
     .replace(/^[，,。.!！?？~～、\s]+|[，,。.!！?？~～、\s]+$/g, "");
   if (!normalized || normalized.length > 24) return null;
 
   if (THANKS_OR_BYE_RE.test(normalized)) {
-    return (
-      "不客气！玩《光阴对弈》时如果突然忘了项目上限、拍卖加价或者哪张道具卡怎么结算，随时喊我就好。"
-    );
+    return {
+      reply:
+        "不客气！玩《光阴对弈》时如果突然忘了项目上限、拍卖加价或者哪张道具卡怎么结算，随时喊我就好。",
+    };
   }
 
   if (GREETING_ONLY_RE.test(normalized) || IDENTITY_OR_HELP_RE.test(normalized)) {
-    return (
-      "你好呀！我是《光阴对弈》的规则讲解助手 😊\n" +
-      "看教程或者对局打到一半有拿不准的地方，都可以直接用大白话问我，比如：\n" +
-      "• 「短期、长期、风险项目投爆了会怎样？」\n" +
-      "• 「拍卖几轮开一次？出价会立刻扣钱吗？」\n" +
-      "• 「摸鱼传染 / 点石成金 / 结算打火机怎么生效？」"
-    );
+    return {
+      reply:
+        "你好呀！我是《光阴对弈》的规则讲解助手 😊\n" +
+        "看教程或者对局打到一半有拿不准的地方，都可以直接用大白话问我，或者直接点下面的热门问题：",
+      followUps: getTopStarterQuestions(3),
+    };
   }
 
   return null;
+}
+
+/**
+ * 识别纯打招呼 / 问候 / 询问助手用途 / 道谢告别，返回热情友好的固定引导回复；
+ * 仅在纯礼貌短句时触发，一旦夹带具体问题则交给正常规则流程处理。
+ */
+export function matchRuleAgentGreeting(rawQuestion: string): string | null {
+  return matchRuleAgentGreetingWithFollowUps(rawQuestion)?.reply ?? null;
+}
+
+const FOLLOWUP_BULLET_RE = /^\s*(?:[•·\-*▪▫]|\d+[.、)])\s*(.+)$/;
+const FOLLOWUP_LEAD_RE =
+  /(?:你可以(?:这样|继续|接着|试试)?问|你还可以问|试试问我|猜你想问|推荐追问|常见追问|相关问题|比如)[：:？?！!\s]*$/;
+const FOLLOWUP_STANDALONE_LEAD_RE =
+  /^(?:你还可以问|你可以(?:这样|继续|接着|试试)?问|试试问我|猜你想问|推荐追问|常见追问|相关问题|比如)[：:？?！!\s]*$/;
+
+function cleanFollowUpItem(raw: string): string {
+  let s = raw.trim().replace(/^[*_]+|[*_]+$/g, "").trim();
+  const pairs: ReadonlyArray<[string, string]> = [
+    ["「", "」"],
+    ["“", "”"],
+    ['"', '"'],
+    ["'", "'"],
+    ["『", "』"],
+    ["《", "》"],
+  ];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (s.startsWith(open) && s.endsWith(close) && s.length > open.length + close.length) {
+        s = s.slice(open.length, s.length - close.length).trim();
+        changed = true;
+      }
+    }
+  }
+  return s;
+}
+
+/**
+ * 将 AI 回答末尾「你可以这样问 / 你可以接着问 / 比如」后的 2–4 条推荐问句拆成可点击快捷按钮，
+ * 并从正文移除静态列表；普通规则条文列表不会受影响。
+ */
+export function extractFollowUpsFromReply(rawReply: string): {
+  reply: string;
+  followUps: string[];
+} {
+  const lines = rawReply.replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  if (lines.length < 3) {
+    return { reply: rawReply, followUps: [] };
+  }
+
+  let bulletStart = lines.length;
+  while (bulletStart > 0 && FOLLOWUP_BULLET_RE.test(lines[bulletStart - 1])) {
+    bulletStart -= 1;
+  }
+  const bulletCount = lines.length - bulletStart;
+  if (bulletCount < 2 || bulletCount > 4) {
+    return { reply: rawReply, followUps: [] };
+  }
+
+  let leadIdx = bulletStart - 1;
+  while (leadIdx >= 0 && lines[leadIdx].trim() === "") {
+    leadIdx -= 1;
+  }
+  if (leadIdx < 0) {
+    return { reply: rawReply, followUps: [] };
+  }
+
+  const leadLine = lines[leadIdx].trim();
+  if (!FOLLOWUP_LEAD_RE.test(leadLine)) {
+    return { reply: rawReply, followUps: [] };
+  }
+
+  const followUps: string[] = [];
+  for (const line of lines.slice(bulletStart)) {
+    const match = line.match(FOLLOWUP_BULLET_RE);
+    if (!match) continue;
+    const item = cleanFollowUpItem(match[1]);
+    if (item.length < 4 || item.length > 60) continue;
+    if (!followUps.includes(item)) followUps.push(item);
+    if (followUps.length >= 3) break;
+  }
+  if (followUps.length < 2) {
+    return { reply: rawReply, followUps: [] };
+  }
+
+  const kept = lines.slice(0, leadIdx);
+  if (!FOLLOWUP_STANDALONE_LEAD_RE.test(leadLine)) {
+    const strippedLead = leadLine
+      .replace(/[，,:：\s]*(?:你可以(?:这样|继续|接着|试试)?问|你还可以问|试试问我|猜你想问|推荐追问|常见追问|相关问题|比如)[：:？?！!\s]*$/, "")
+      .trim();
+    if (strippedLead) {
+      kept.push(/[。！？!?]$/.test(strippedLead) ? strippedLead : `${strippedLead}。`);
+    }
+  }
+  while (kept.length > 0 && kept[kept.length - 1].trim() === "") {
+    kept.pop();
+  }
+
+  const cleanedReply = kept.join("\n") || "你可以直接点下面的问题继续了解：";
+  return { reply: cleanedReply, followUps };
 }
 
 /**
@@ -666,10 +869,16 @@ export interface RuleAgentResult {
   reply: string;
   /** 命中的护栏类型；正常回答没有该字段（前端据此显示「安全提示」等小标签）。 */
   guardrail?: RuleAgentGuardKind;
+  /** 推荐追问快捷按钮 */
+  followUps?: string[];
 }
 
 /** 最终回复统一过输出闸门；PII 被隐去时补一句透明说明。 */
-function finalizeRuleReply(text: string, screen: RuleAgentInputScreen): RuleAgentResult {
+function finalizeRuleReply(
+  text: string,
+  screen: RuleAgentInputScreen,
+  followUps?: string[]
+): RuleAgentResult {
   const guarded = guardRuleAgentReply(text);
   if (!guarded.ok) {
     return { relevant: true, reply: guarded.text, guardrail: "unsafe_output" };
@@ -677,7 +886,11 @@ function finalizeRuleReply(text: string, screen: RuleAgentInputScreen): RuleAgen
   const privacyNote = screen.reasons.some((r) => r.startsWith("pii:"))
     ? "\n\n（已隐去你消息中的联系方式；规则助手不收集、不记录个人信息。）"
     : "";
-  return { relevant: true, reply: guarded.text + privacyNote };
+  return {
+    relevant: true,
+    reply: guarded.text + privacyNote,
+    ...(followUps && followUps.length > 0 ? { followUps } : {}),
+  };
 }
 
 /**
@@ -694,9 +907,9 @@ export async function runRuleAgentTurn(history: ChatTurn[], question: string): P
   }
   const safeQuestion = screen.question;
 
-  const greetingReply = matchRuleAgentGreeting(safeQuestion);
-  if (greetingReply) {
-    return finalizeRuleReply(greetingReply, screen);
+  const greetingMatch = matchRuleAgentGreetingWithFollowUps(safeQuestion);
+  if (greetingMatch) {
+    return finalizeRuleReply(greetingMatch.reply, screen, greetingMatch.followUps);
   }
 
   const bundle = getClient();
@@ -723,6 +936,14 @@ export async function runRuleAgentTurn(history: ChatTurn[], question: string): P
   }
   if (!relevant) {
     return { relevant: false, reply: politeRefuse(), guardrail: "off_topic" };
+  }
+
+  if (safeHistory.length === 0) {
+    try {
+      recordFirstTurnQuestion(safeQuestion);
+    } catch {
+      /* 统计记录失败不影响问答主流程 */
+    }
   }
 
   // ---- 追问消歧：把上一问一并写进本轮消息，帮助讲解员理解指代词 ----
@@ -778,10 +999,9 @@ export async function runRuleAgentTurn(history: ChatTurn[], question: string): P
     const action = extractAction(reply);
 
     if (action.startsWith("完成:")) {
-      return finalizeRuleReply(
-        prettifyReply(action.slice("完成:".length).trim() || reply),
-        screen
-      );
+      const prettified = prettifyReply(action.slice("完成:".length).trim() || reply);
+      const { reply: cleanedReply, followUps } = extractFollowUpsFromReply(prettified);
+      return finalizeRuleReply(cleanedReply, screen, followUps);
     }
 
     if (action.startsWith("命令:")) {

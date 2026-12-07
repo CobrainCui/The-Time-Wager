@@ -48,6 +48,7 @@ import { AI_BOT_ENABLED, AI_SAFETY_ENABLED } from "../config/features.js";
 import {
   addAiPlayer,
   removeAiPlayer,
+  renameAiPlayer,
   fillAiPlayers,
   aiRosterSummary,
   countAiPlayers,
@@ -178,6 +179,15 @@ import {
   type OfficialMessageScope,
   type OfficialMessageViewerContext,
 } from "../state/officialMessageStore.js";
+import {
+  canManageRoomRecruitment,
+  checkSummonCooldown,
+  clearRoomRecruitment,
+  closeRoomRecruitment,
+  listPublicRecruitingRooms,
+  publishRoomRecruitment,
+  reconcileRoomRecruitment,
+} from "../state/roomRecruitment.js";
 
 function presencePayload(game: GameState, action: string, playerId: string) {
   return {
@@ -190,13 +200,51 @@ function presencePayload(game: GameState, action: string, playerId: string) {
   };
 }
 function buildAdminRoomList() {
+  const now = Date.now();
   return Object.keys(rooms)
     .filter((rid) => !rooms[rid].isLabExperiment)
-    .map((rid) => ({
-      roomId: rid,
-      playerCount: rooms[rid].players.length,
-      phase: rooms[rid].phase,
-    }));
+    .map((rid) => {
+      const game = rooms[rid];
+      reconcileRoomRecruitment(game, now);
+      return {
+        roomId: rid,
+        playerCount: game.players.length,
+        phase: game.phase,
+        ...(game.recruitment
+          ? {
+              recruitment: {
+                message: game.recruitment.message,
+                tags: game.recruitment.tags,
+                publisherName: game.recruitment.publisherName,
+                expiresAt: game.recruitment.expiresAt,
+              },
+            }
+          : {}),
+      };
+    });
+}
+
+export function broadcastPublicRecruitRooms(io: Server, targetSocket?: Socket): void {
+  const list = listPublicRecruitingRooms(rooms);
+  const payload = { rooms: list, serverNow: Date.now() };
+  if (targetSocket) {
+    if (!targetSocket.data.isSuperAdmin) {
+      targetSocket.emit("publicRecruitRoomsUpdate", payload);
+    }
+    return;
+  }
+  for (const s of io.sockets.sockets.values()) {
+    if (!s.data.isSuperAdmin) {
+      s.emit("publicRecruitRoomsUpdate", payload);
+    }
+  }
+  broadcastAdminRoomList(io);
+}
+
+function syncRecruitAfterRoomChange(io: Server, game: GameState): void {
+  if (!game.recruitment) return;
+  reconcileRoomRecruitment(game);
+  broadcastPublicRecruitRooms(io);
 }
 
 let onlinePlayersBroadcastTimer: NodeJS.Timeout | null = null;
@@ -232,6 +280,7 @@ function emitOnlinePlayersToSocket(socket: Socket): void {
     outgoingInvites: snap.outgoingInvites,
     blockedPlayers: snap.blockedPlayers,
     invitableCount: snap.invitableCount,
+    idleCount: snap.idleCount,
   });
 }
 
@@ -255,6 +304,10 @@ function buildIncomingInvitePayload(invite: PendingRoomInvite) {
     humanCount: invite.humanCount,
     aiCount: invite.aiCount,
     targetSeats: invite.targetSeats,
+    ...(invite.recruitMessage ? { recruitMessage: invite.recruitMessage } : {}),
+    ...(invite.recruitTags && invite.recruitTags.length > 0
+      ? { recruitTags: invite.recruitTags }
+      : {}),
     expiresAt: invite.expiresAt,
   };
 }
@@ -371,6 +424,7 @@ export function invalidateAccountPresence(io: Server, accountId: string): void {
         outgoingInvites: [],
         blockedPlayers: [],
         invitableCount: 0,
+        idleCount: 0,
       });
       emitOfficialMessagesToSocket(s);
     }
@@ -424,6 +478,7 @@ function performLeaveGame(io: Server, socket: Socket): void {
   leaveAllGameRooms(socket);
   emitOfficialMessagesToSocket(socket);
   armAutoHostStart(game);
+  syncRecruitAfterRoomChange(io, game);
   broadcastUpdate(io, game);
   broadcastRoomList(io);
 }
@@ -774,6 +829,13 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   socket.emit("syncPersonaImages", customPersonaImagesVersions);
   socket.emit("syncTagImages", customTagImagesVersions);
   emitOfficialMessagesToSocket(socket);
+  broadcastPublicRecruitRooms(io, socket);
+
+  socket.on("requestPublicRecruitRooms", () => {
+    if (socket.data.isSuperAdmin) return;
+    if (!allow(`recruit-list:${socket.id}`, 30, 60_000)) return;
+    broadcastPublicRecruitRooms(io, socket);
+  });
 
   socket.on("requestOfficialMessages", ({ playerAuthToken }: { playerAuthToken?: string } = {}) => {
     if (socket.data.isSuperAdmin) return;
@@ -1025,6 +1087,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       });
     }
     armAutoHostStart(game);
+    syncRecruitAfterRoomChange(io, game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
     broadcastOnlinePlayers(io);
@@ -1748,6 +1811,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (humansAfter >= MAX_SEATS) {
         revokeRoomInvites(io, targetGame.roomId, "room_full");
       }
+      syncRecruitAfterRoomChange(io, targetGame);
       broadcastRoomList(io);
       broadcastOnlinePlayers(io);
     }
@@ -1886,9 +1950,244 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const synced = syncAiSeatsToRoom(game);
     if (!synced.ok) socket.emit("error", synced.message ?? "AI 补位失败");
     armAutoHostStart(game);
+    syncRecruitAfterRoomChange(io, game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
   });
+
+  /** 房主在等待房给某位 AI 随机换名或自定义名字 */
+  socket.on(
+    "playerRenameAi",
+    (
+      payload: { playerId?: unknown; mode?: unknown; name?: unknown } = {},
+      ack?: (res: { ok: boolean; playerId?: string; name?: string; error?: string }) => void
+    ) => {
+      const replyErr = (error: string) => {
+        if (typeof ack === "function") ack({ ok: false, error });
+        else socket.emit("error", error);
+      };
+      if (rejectStaleClient(socket)) {
+        replyErr("客户端版本已更新，请刷新页面后重试");
+        return;
+      }
+      if (!allow(`rename-ai:${socket.id}`, 40, 60_000)) {
+        replyErr("操作过于频繁，请稍后再试");
+        return;
+      }
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) {
+        replyErr("当前房间不存在");
+        return;
+      }
+      const me = game.players.find((p) => p.socketId === socket.id);
+      if (!me) {
+        replyErr("未找到玩家座位");
+        return;
+      }
+      if (game.roomOwnerId !== me.id) {
+        replyErr("只有房主可以修改 AI 名字");
+        return;
+      }
+      const playerId = typeof payload?.playerId === "string" ? payload.playerId.trim() : "";
+      const mode = payload?.mode === "custom" ? "custom" : payload?.mode === "reroll" ? "reroll" : null;
+      if (!playerId || !mode) {
+        replyErr("参数无效，请重试");
+        return;
+      }
+      const res = renameAiPlayer(game, playerId, {
+        mode,
+        name: typeof payload.name === "string" ? payload.name : undefined,
+      });
+      if (!res.ok) {
+        replyErr(res.error);
+        return;
+      }
+      game.lastActivityAt = Date.now();
+      broadcastUpdate(io, game);
+      broadcastRoomList(io);
+      if (typeof ack === "function") {
+        ack({ ok: true, playerId: res.player.id, name: res.newName });
+      }
+    }
+  );
+
+  socket.on(
+    "playerPublishRecruit",
+    ({
+      message,
+      tags,
+      playerAuthToken,
+    }: { message?: unknown; tags?: unknown; playerAuthToken?: string } = {}) => {
+      if (rejectStaleClient(socket)) return;
+      if (!allow(`recruit-pub:${socket.id}`, 12, 60_000)) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "publish",
+          message: "操作过于频繁，请稍后再试",
+        });
+        return;
+      }
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return;
+      const me = game.players.find((p) => p.socketId === socket.id);
+      if (me && !me.accountId && typeof playerAuthToken === "string") {
+        const verified = verifyPlayerToken(playerAuthToken);
+        if (verified) {
+          me.accountId = verified.id;
+          me.accountUsername = verified.username;
+          me.equippedTag = buildEquippedTagView(verified.id);
+          socket.data.accountId = verified.id;
+        }
+      }
+      const res = publishRoomRecruitment(game, me, { message, tags });
+      if (!res.ok) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "publish",
+          message: res.message,
+        });
+        return;
+      }
+      broadcastUpdate(io, game);
+      broadcastPublicRecruitRooms(io);
+      socket.emit("recruitActionResult", {
+        ok: true,
+        action: "publish",
+        message: "已发布到公开招人看板",
+      });
+    }
+  );
+
+  socket.on("playerCloseRecruit", () => {
+    if (rejectStaleClient(socket)) return;
+    const roomId = getRoomId(socket);
+    const game = roomId ? rooms[roomId] : undefined;
+    if (!game) return;
+    const me = game.players.find((p) => p.socketId === socket.id);
+    const res = closeRoomRecruitment(game, me);
+    if (!res.ok) {
+      socket.emit("recruitActionResult", {
+        ok: false,
+        action: "close",
+        message: res.message,
+      });
+      return;
+    }
+    broadcastUpdate(io, game);
+    broadcastPublicRecruitRooms(io);
+    socket.emit("recruitActionResult", {
+      ok: true,
+      action: "close",
+      message: "已撤下本房招人公告",
+    });
+  });
+
+  socket.on(
+    "playerSummonIdlePlayers",
+    ({ playerAuthToken }: { playerAuthToken?: string } = {}) => {
+      if (rejectStaleClient(socket)) return;
+      if (!allow(`recruit-summon:${socket.id}`, 6, 60_000)) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "summon",
+          message: "操作过于频繁，请稍后再试",
+        });
+        return;
+      }
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return;
+      const me = game.players.find((p) => p.socketId === socket.id);
+      if (me && !me.accountId && typeof playerAuthToken === "string") {
+        const verified = verifyPlayerToken(playerAuthToken);
+        if (verified) {
+          me.accountId = verified.id;
+          me.accountUsername = verified.username;
+          me.equippedTag = buildEquippedTagView(verified.id);
+          socket.data.accountId = verified.id;
+        }
+      }
+      const perm = canManageRoomRecruitment(game, me);
+      if (!perm.ok) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "summon",
+          message: perm.message,
+        });
+        return;
+      }
+      const now = Date.now();
+      reconcileRoomRecruitment(game, now);
+      if (!game.recruitment) {
+        broadcastPublicRecruitRooms(io);
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "summon",
+          message: "请先发布公开招人公告，再一键召唤空闲玩家",
+        });
+        return;
+      }
+      const cd = checkSummonCooldown(game, now);
+      if (!cd.ok) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "summon",
+          message: cd.message,
+        });
+        return;
+      }
+
+      const res = onlinePresence.summonIdlePlayersForRoom({
+        fromSocketId: socket.id,
+        fromRoomId: roomId,
+        rooms,
+        fromIp: clientIp(socket),
+        recruitMessage: game.recruitment.message,
+        recruitTags: game.recruitment.tags,
+        now,
+      });
+      if (!res.ok) {
+        socket.emit("recruitActionResult", {
+          ok: false,
+          action: "summon",
+          message: res.message,
+        });
+        return;
+      }
+
+      for (const item of res.sent) {
+        const payload = buildIncomingInvitePayload(item.invite);
+        for (const targetSid of item.targetSocketIds) {
+          const targetSocket = io.sockets.sockets.get(targetSid);
+          if (targetSocket && !targetSocket.data.isSuperAdmin) {
+            targetSocket.emit("roomInviteReceived", payload);
+          }
+        }
+      }
+
+      if (res.sent.length > 0) {
+        game.recruitment.lastSummonAt = now;
+        broadcastUpdate(io, game);
+        emitOnlinePlayersToSocket(socket);
+        broadcastOnlinePlayers(io);
+        socket.emit("recruitActionResult", {
+          ok: true,
+          action: "summon",
+          sentCount: res.sent.length,
+          message: `已向 ${res.sent.length} 位公开在线的空闲玩家发出召集邀请`,
+        });
+      } else {
+        socket.emit("recruitActionResult", {
+          ok: true,
+          action: "summon",
+          sentCount: 0,
+          message: "当前大厅暂无可召唤的公开空闲玩家，你的房间已挂在「正在招人」看板上",
+        });
+      }
+    }
+  );
 
   socket.on("playerStartGame", async () => {
     if (rejectStaleClient(socket)) return;
@@ -1937,6 +2236,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       socket.emit("error", result.message);
     } else {
       revokeRoomInvites(io, game.roomId, "room_started");
+      syncRecruitAfterRoomChange(io, game);
     }
     broadcastRoomList(io);
     broadcastOnlinePlayers(io);
@@ -2015,6 +2315,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     resetAutoHostState(game.roomId);
     game.roomOwnerId = me.id;
     armAutoHostStart(game);
+    syncRecruitAfterRoomChange(io, game);
     broadcastUpdate(io, game);
     broadcastRoomList(io);
     broadcastOnlinePlayers(io);
@@ -2051,6 +2352,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         count: forced,
       });
       tryAdvancePhase(game);
+      syncRecruitAfterRoomChange(io, game);
       broadcastUpdate(io, game);
     } else {
       socket.emit("error", "当前没有卡住的 AI");
@@ -2210,6 +2512,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         socket.emit("error", result.message);
       } else {
         revokeRoomInvites(io, game.roomId, "room_started");
+        syncRecruitAfterRoomChange(io, game);
         broadcastOnlinePlayers(io);
       }
     } else {
@@ -2264,6 +2567,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       syncEnergyAfterRosterChange(game);
       syncChatGroupsOnRosterChange(game);
       tryAdvancePhase(game);
+      syncRecruitAfterRoomChange(io, game);
       broadcastUpdate(io, game);
       broadcastRoomList(io);
       broadcastOnlinePlayers(io);
@@ -2530,9 +2834,13 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         }
         io.to(roomId).emit("roomDissolved");
         revokeRoomInvites(io, roomId, "room_dissolved");
+        const hadRecruit = Boolean(rooms[roomId].recruitment);
         delete rooms[roomId];
         if (revokeRoomScopedMessages(roomId)) {
           notifyAdminsOfficialMessagesChanged(io);
+        }
+        if (hadRecruit) {
+          broadcastPublicRecruitRooms(io);
         }
         for (const s of dissolvedMemberSockets) {
           emitOfficialMessagesToSocket(s);
@@ -2542,6 +2850,16 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         resetAutoHostState(roomId);
         broadcastRoomList(io);
         broadcastOnlinePlayers(io);
+    }
+  });
+
+  socket.on("adminClearRoomRecruit", ({ roomId }) => {
+    if (!socket.data.isSuperAdmin) return;
+    const game = rooms[roomId];
+    if (!game) return;
+    if (clearRoomRecruitment(game)) {
+      broadcastUpdate(io, game);
+      broadcastPublicRecruitRooms(io);
     }
   });
 
@@ -4314,6 +4632,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         );
         syncPauseOnHumanOffline(game);
         tryAdvancePhase(game);
+        syncRecruitAfterRoomChange(io, game);
         broadcastUpdate(io, game);
       }
       broadcastOnlinePlayers(io);
@@ -4334,6 +4653,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         );
         syncPauseOnHumanOffline(game);
         tryAdvancePhase(game);
+        syncRecruitAfterRoomChange(io, game);
         broadcastUpdate(io, game);
       }
     }

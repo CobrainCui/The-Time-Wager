@@ -219,6 +219,53 @@ export function removeAiPlayer(game: GameState, playerId: string): boolean {
   return true;
 }
 
+export type RenameAiResult =
+  | { ok: true; player: Player; oldName: string; newName: string }
+  | { ok: false; error: string };
+
+/** 在等待房中给指定 AI 更换名字：支持重新随机抽取或自定义昵称 */
+export function renameAiPlayer(
+  game: GameState,
+  playerId: string,
+  options: { mode: "reroll" | "custom"; name?: string }
+): RenameAiResult {
+  if (game.phase !== "ROOM_WAITING") {
+    return { ok: false, error: "对局已开始，不能修改 AI 名字" };
+  }
+  const player = game.players.find((p) => p.id === playerId && isAiPlayer(p));
+  if (!player) {
+    return { ok: false, error: "找不到该 AI 玩家" };
+  }
+
+  const oldName = player.name;
+  let newName = oldName;
+
+  if (options.mode === "reroll") {
+    newName = pickRandomAiName(game);
+  } else {
+    // 自定义名字只做基础清理，只拦截「与本局其他玩家重名」；与旧名相同视为未改动
+    const cleaned = String(options.name ?? "")
+      .replace(/[\u200B-\u200D\uFEFF\u0000-\u001F\u007F]/g, "")
+      .trim();
+    if (cleaned.length < 1 || cleaned.length > 12) {
+      return { ok: false, error: "名字需为 1–12 个字符" };
+    }
+    if (cleaned === oldName) {
+      return { ok: true, player, oldName, newName: oldName };
+    }
+    if (game.players.some((p) => p.id !== player.id && p.name === cleaned)) {
+      return { ok: false, error: "房间内已有同名玩家，请换一个名字" };
+    }
+    newName = cleaned;
+  }
+
+  if (newName !== oldName) {
+    player.name = newName;
+    game.logs.push(`✏️ 房主将 AI「${oldName}」改名为「${newName}」`);
+  }
+  return { ok: true, player, oldName, newName };
+}
+
 /**
  * 自动补位：默认补到 6 人。返回实际新增数量。
  * `humanReserved` 为 1 时，最多补到「6 - 1 = 5」名 AI。

@@ -35,11 +35,13 @@ import {
   broadcastAdminRoomList,
   broadcastOfficialMessages,
   broadcastOnlinePlayers,
+  broadcastPublicRecruitRooms,
   invalidateAccountPresence,
   notifyAdminsOfficialMessagesChanged,
   revokeRoomInvites,
   sweepPresenceAndInvites,
 } from "./network/socketHandlers.js";
+import { sweepExpiredRoomRecruitments } from "./state/roomRecruitment.js";
 import { isAllowedBuffImageId } from "./util/buffImageIds.js";
 import { isAllowedPersonaImageId } from "./config/personaImageSlugs.js";
 import { isAllowedTagImageId } from "./logic/tagCatalog.js";
@@ -59,6 +61,10 @@ import {
 import { sweepRateLimits, allow } from "./util/rateLimit.js";
 import { runRuleAgentTurn, isRuleAgentConfigured, isRuleAgentEnabled } from "./logic/ruleAgent.js";
 import type { ChatTurn } from "./logic/ruleAgent.js";
+import {
+  getTopStarterQuestions,
+  initRuleAgentFaqPersistence,
+} from "./state/ruleAgentFaqStore.js";
 import { ensureAiProgress, pruneAiRooms, forgetAiRoom } from "./ai/aiOrchestrator.js";
 import { ensureAutoHost, pruneAutoHostRooms, resetAutoHostState } from "./host/autoHost.js";
 import {
@@ -152,6 +158,7 @@ initFeedbackPersistence(path.join(__dirname, "../data/feedback.json"));
 initVisitorStatsPersistence(path.join(__dirname, "../data/visitor_stats.json"));
 initIssueFeedbackPersistence(path.join(__dirname, "../data/issue_feedback.json"));
 initOfficialMessagePersistence(path.join(__dirname, "../data/official_messages.json"));
+initRuleAgentFaqPersistence(path.join(__dirname, "../data/rule_agent_faq.json"));
 initLabStore({
   runsPath: path.join(__dirname, "../data/lab_runs.json"),
   sessionsPath: path.join(__dirname, "../data/lab_archive.json"),
@@ -1032,7 +1039,11 @@ app.delete("/api/admin/official-messages/:id", requireAdminToken, (req, res) => 
 // --- 规则助手智能体（内嵌自 郑先隽-PBL/GameInstruction，功能与原智能体一致） ---
 // 代码开关：server/.env 中 RULE_AGENT_ENABLED=false 时，入口与接口整体关闭
 app.get("/api/rule-agent/health", (_req, res) => {
-  res.json({ configured: isRuleAgentConfigured(), enabled: isRuleAgentEnabled() });
+  res.json({
+    configured: isRuleAgentConfigured(),
+    enabled: isRuleAgentEnabled(),
+    suggestedQuestions: getTopStarterQuestions(3),
+  });
 });
 
 const ruleAgentLimit = ipLimit(120, 60_000, "rule-agent");
@@ -1521,11 +1532,15 @@ setInterval(() => {
     if (sweepExpiredOfficialMessages(now)) {
       broadcastOfficialMessages(io);
     }
+    if (sweepExpiredRoomRecruitments(rooms, now)) {
+      broadcastPublicRecruitRooms(io);
+    }
   }
   if (now - lastRoomSweepAt < 60_000) return;
   lastRoomSweepAt = now;
   sweepRateLimits(60_000, now);
   let removedAnyRoom = false;
+  let removedRecruitRoom = false;
   for (const [rid, game] of Object.entries(rooms)) {
     if (game.isLabExperiment) continue;
     // AI 不算「有人在线」；没有在线真人的房间按阶段 TTL 回收
@@ -1543,6 +1558,7 @@ setInterval(() => {
       game.gamePausedAt ?? 0
     );
     if (now - lastActive > ttl) {
+      if (game.recruitment) removedRecruitRoom = true;
       revokeRoomInvites(io, rid, "room_dissolved");
       revokeRoomScopedMessages(rid, now);
       delete rooms[rid];
@@ -1557,6 +1573,9 @@ setInterval(() => {
   }
   if (removedAnyRoom) {
     broadcastOnlinePlayers(io);
+  }
+  if (removedRecruitRoom) {
+    broadcastPublicRecruitRooms(io);
   }
 }, 1000);
 

@@ -112,6 +112,7 @@ export function serializeGameForClient(
     isLabExperiment: rawIsLabExperiment,
     gamePausedFrozeInvestmentTimer: _gamePausedFrozeInvestmentTimer,
     lastActivityAt: _lastActivityAt,
+    recruitment: rawRecruitment,
     ...gamePublic
   } = game;
   const hideInvestments = HIDDEN_INVESTMENT_PHASES.has(game.phase);
@@ -314,6 +315,24 @@ export function serializeGameForClient(
     // 倒计时控场：显式下发，避免后续序列化改动漏字段导致 Admin/玩家不同步
     investmentEndsAt: game.investmentEndsAt,
     investmentTimerPausedAt: game.investmentTimerPausedAt,
+    ...(rawRecruitment
+      ? {
+          recruitment: isGodView
+            ? rawRecruitment
+            : {
+                message: rawRecruitment.message,
+                tags: rawRecruitment.tags,
+                publisherPlayerId: rawRecruitment.publisherPlayerId,
+                publisherName: rawRecruitment.publisherName,
+                publisherEquippedTag: rawRecruitment.publisherEquippedTag,
+                publishedAt: rawRecruitment.publishedAt,
+                expiresAt: rawRecruitment.expiresAt,
+                ...(rawRecruitment.lastSummonAt != null
+                  ? { lastSummonAt: rawRecruitment.lastSummonAt }
+                  : {}),
+              },
+        }
+      : {}),
     settlementHistory: sessionTelemetry?.settlementHistory ?? [],
     ...extra,
     globalLeaderboard: getPublicCommunityLeaderboard(),

@@ -9,7 +9,11 @@ import {
   type TagDetailSelection,
 } from "../components/PlayerTagBadge";
 import { OnlinePlayersPanel } from "../components/OnlinePlayersPanel";
-import { fetchCurrentPlayer, type PlayerAccount } from "../api/playerAuth";
+import { fetchCurrentPlayer, getPlayerAuthToken, type PlayerAccount } from "../api/playerAuth";
+import {
+  RECRUIT_MESSAGE_MAX,
+  RECRUIT_TAG_GROUPS,
+} from "../components/PublicRecruitBoard";
 
 interface Props {
   game: GameState;
@@ -56,19 +60,36 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
-  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [recruitHubTab, setRecruitHubTab] = useState<"recruit" | "online">("recruit");
   const [account, setAccount] = useState<PlayerAccount | null>(null);
   const [invitableCount, setInvitableCount] = useState(0);
+  const [idleCount, setIdleCount] = useState(0);
   const [difficultyHelpOpen, setDifficultyHelpOpen] = useState(false);
+  const [renamingAiId, setRenamingAiId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; currentName: string } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [recruitTags, setRecruitTags] = useState<string[]>([]);
+  const [recruitMessage, setRecruitMessage] = useState("");
+  const [recruitEditing, setRecruitEditing] = useState(false);
+  const [recruitBusy, setRecruitBusy] = useState(false);
+  const [recruitFeedback, setRecruitFeedback] = useState<{
+    kind: "ok" | "err";
+    text: string;
+  } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!difficultyHelpOpen) return;
+    if (!difficultyHelpOpen && !renameTarget) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDifficultyHelpOpen(false);
+      if (e.key === "Escape") {
+        setDifficultyHelpOpen(false);
+        if (!renamingAiId) setRenameTarget(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [difficultyHelpOpen]);
+  }, [difficultyHelpOpen, renameTarget, renamingAiId]);
 
   useEffect(() => {
     if (embed) return;
@@ -80,9 +101,12 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       .catch(() => {
         /* ignore */
       });
-    const onOnlineList = (payload: { invitableCount?: number }) => {
+    const onOnlineList = (payload: { invitableCount?: number; idleCount?: number }) => {
       if (typeof payload?.invitableCount === "number") {
         setInvitableCount(payload.invitableCount);
+      }
+      if (typeof payload?.idleCount === "number") {
+        setIdleCount(payload.idleCount);
       }
     };
     const onReconnect = () => {
@@ -121,11 +145,35 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       setStarting(false);
       setError(String(msg || "开局失败，请重试"));
     };
+    const onRecruitResult = (payload: {
+      ok?: boolean;
+      action?: string;
+      message?: string;
+    }) => {
+      setRecruitBusy(false);
+      if (payload?.ok && (payload.action === "publish" || payload.action === "close")) {
+        setRecruitEditing(false);
+      }
+      if (payload?.message) {
+        setRecruitFeedback({
+          kind: payload.ok ? "ok" : "err",
+          text: payload.message,
+        });
+      }
+    };
     socket.on("error", onError);
+    socket.on("recruitActionResult", onRecruitResult);
     return () => {
       socket.off("error", onError);
+      socket.off("recruitActionResult", onRecruitResult);
     };
   }, []);
+
+  useEffect(() => {
+    if (!game.recruitment) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [game.recruitment]);
 
   const startingNow = starting && game.phase === "ROOM_WAITING";
 
@@ -146,6 +194,143 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       : humanSeats >= MAX_SEATS
         ? "房间真人已满 6 人"
         : null;
+
+  const isLoggedIn = Boolean(account || getPlayerAuthToken());
+  const recruitBlockedByOwner = Boolean(game.ownerOnlyInvite && !isOwner);
+  const recruitFull = humanSeats >= targetSeats || humanSeats >= MAX_SEATS;
+  const canManageRecruit = !embed && isLoggedIn && !recruitBlockedByOwner && !recruitFull;
+  const activeRecruit = game.recruitment;
+  const recruitRemainMins = activeRecruit
+    ? Math.max(1, Math.ceil(Math.max(0, activeRecruit.expiresAt - nowMs) / 60_000))
+    : 0;
+  const summonCooldownSec =
+    activeRecruit?.lastSummonAt != null
+      ? Math.max(0, Math.ceil((activeRecruit.lastSummonAt + 180_000 - nowMs) / 1000))
+      : 0;
+
+  const toggleRecruitTag = (groupKey: string, tag: string) => {
+    setRecruitFeedback(null);
+    const group = RECRUIT_TAG_GROUPS.find((g) => g.key === groupKey);
+    const groupTagSet = new Set<string>(group ? group.tags : []);
+    const tagOrder: string[] = RECRUIT_TAG_GROUPS.flatMap((g) => [...g.tags]);
+    setRecruitTags((prev) => {
+      if (prev.includes(tag)) {
+        return prev.filter((t) => t !== tag);
+      }
+      const base = group?.multi ? prev : prev.filter((t) => !groupTagSet.has(t));
+      return [...base, tag].sort((a, b) => tagOrder.indexOf(a) - tagOrder.indexOf(b));
+    });
+  };
+
+  const handlePublishRecruit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageRecruit || recruitBusy) return;
+    setRecruitFeedback(null);
+    setRecruitBusy(true);
+    socket.emit("playerPublishRecruit", {
+      tags: recruitTags,
+      message: recruitMessage,
+      playerAuthToken: getPlayerAuthToken() ?? undefined,
+    });
+  };
+
+  const handleCloseRecruit = () => {
+    if (recruitBusy) return;
+    setRecruitFeedback(null);
+    setRecruitBusy(true);
+    socket.emit("playerCloseRecruit");
+  };
+
+  const handleSummonIdle = () => {
+    if (!canManageRecruit || recruitBusy || summonCooldownSec > 0) return;
+    setRecruitFeedback(null);
+    setRecruitBusy(true);
+    socket.emit("playerSummonIdlePlayers", {
+      playerAuthToken: getPlayerAuthToken() ?? undefined,
+    });
+  };
+
+  const openRenameModal = (player: Player) => {
+    setError(null);
+    setRenameError(null);
+    setRenameTarget({ id: player.id, currentName: player.name });
+    setRenameDraft(player.name);
+  };
+
+  const handleRerollAiName = (player: Player) => {
+    if (startingNow || renamingAiId) return;
+    setError(null);
+    setRenameError(null);
+    setRenamingAiId(player.id);
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      setRenamingAiId(null);
+      const timeoutMsg = "换名超时，请重试";
+      if (renameTarget?.id === player.id) setRenameError(timeoutMsg);
+      else setError(timeoutMsg);
+    }, 8000);
+    socket.emit(
+      "playerRenameAi",
+      { playerId: player.id, mode: "reroll" },
+      (res?: { ok?: boolean; playerId?: string; name?: string; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        setRenamingAiId(null);
+        if (res?.ok && res.name) {
+          if (renameTarget?.id === player.id) {
+            setRenameTarget({ id: player.id, currentName: res.name });
+            setRenameDraft(res.name);
+          }
+        } else {
+          const msg = res?.error || "换名失败，请重试";
+          if (renameTarget?.id === player.id) setRenameError(msg);
+          else setError(msg);
+        }
+      }
+    );
+  };
+
+  const handleSubmitCustomAiName = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameTarget || startingNow || renamingAiId) return;
+    const trimmed = renameDraft.trim();
+    if (trimmed.length < 1 || trimmed.length > 12) {
+      setRenameError("昵称需为 1–12 个字符");
+      return;
+    }
+    if (trimmed === renameTarget.currentName) {
+      setRenameTarget(null);
+      return;
+    }
+    setRenameError(null);
+    setRenamingAiId(renameTarget.id);
+    let settled = false;
+    const targetId = renameTarget.id;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      setRenamingAiId(null);
+      setRenameError("改名超时，请重试");
+    }, 8000);
+    socket.emit(
+      "playerRenameAi",
+      { playerId: targetId, mode: "custom", name: trimmed },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        setRenamingAiId(null);
+        if (res?.ok) {
+          setRenameTarget(null);
+        } else {
+          setRenameError(res?.error || "改名失败，请重试");
+        }
+      }
+    );
+  };
 
   const startGame = () => {
     setError(null);
@@ -184,7 +369,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       <div className="waiting-shell">
         <header className="waiting-head">
           <div>
-            <div className="waiting-kicker">房间号（所有人可见，可发给朋友加入）</div>
+            <div className="waiting-kicker">房间号（点击即可复制邀请链接）</div>
             <div className="waiting-code-row">
               <button
                 type="button"
@@ -195,19 +380,6 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                 {game.roomId}
                 <span>{copiedInvite ? "✔ 已复制邀请" : "📋 复制邀请"}</span>
               </button>
-              {!embed && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm waiting-online-invite-btn"
-                  onClick={() => setInviteModalOpen(true)}
-                >
-                  {game.ownerOnlyInvite && !isOwner
-                    ? "👥 在线列表"
-                    : invitableCount > 0
-                      ? `👥 邀请在线 · ${invitableCount}人可邀`
-                      : "👥 邀请在线"}
-                </button>
-              )}
             </div>
           </div>
           <div className="waiting-mode">
@@ -215,80 +387,99 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
           </div>
         </header>
 
-        <p className="waiting-lead">
-          {aiPlayers.length === 0
-            ? "默认不加入 AI，可等待朋友输入房间号进房；也可以由房主一键补齐 AI 陪玩。"
-            : "点击左上角「复制邀请」即可把房间号与直达链接一起发给朋友，真人加入时 AI 会自动让位。"}
-        </p>
-
-        <div className="waiting-progress">
-          <div className="waiting-progress-label">
-            <strong>{humanSeats}</strong> 名真人 · <strong>{aiPlayers.length}</strong> 名 AI
-            <span>目标 {targetSeats} 人局</span>
+        <section className="waiting-seats-section" aria-label="房间座位">
+          <div className="waiting-progress">
+            <div className="waiting-progress-label">
+              <strong>{humanSeats}</strong> 名真人 · <strong>{aiPlayers.length}</strong> 名 AI
+              <span>目标 {targetSeats} 人局</span>
+            </div>
+            <div className="waiting-progress-bar">
+              <i style={{ width: `${Math.min(100, (seatedCount / targetSeats) * 100)}%` }} />
+            </div>
           </div>
-          <div className="waiting-progress-bar">
-            <i style={{ width: `${Math.min(100, (seatedCount / targetSeats) * 100)}%` }} />
-          </div>
-        </div>
 
-        <ul className="waiting-seats">
-          {seats.map(({ key, kind, player }) => {
-            if (kind === "empty" || !player) {
+          <ul className="waiting-seats">
+            {seats.map(({ key, kind, player }) => {
+              if (kind === "empty" || !player) {
+                return (
+                  <li key={key} className="waiting-seat waiting-seat--empty">
+                    <span className="waiting-seat-avatar" aria-hidden>＋</span>
+                    <span className="waiting-seat-body">
+                      <strong>空座</strong>
+                      <em>等待真人加入，或由房主补齐 AI</em>
+                    </span>
+                  </li>
+                );
+              }
+              const isMe = !embed && player.id === me.id;
+              const isOwnerSeat = player.id === game.roomOwnerId;
               return (
-                <li key={key} className="waiting-seat waiting-seat--empty">
-                  <span className="waiting-seat-avatar" aria-hidden>＋</span>
-                  <span className="waiting-seat-body">
-                    <strong>空座</strong>
-                    <em>等朋友加入，或由房主点「一键补齐 AI 玩家」</em>
+                <li
+                  key={key}
+                  className={`waiting-seat${isMe ? " waiting-seat--me" : ""}${player.connected ? "" : " waiting-seat--off"}`}
+                >
+                  <span className="waiting-seat-avatar" aria-hidden>
+                    {player.name.slice(0, 1)}
                   </span>
+                  <span className="waiting-seat-body">
+                    <strong>
+                      {player.name}
+                      {player.equippedTag && (
+                        <PlayerTagBadge
+                          tag={toBadgeVisualInput(player.equippedTag)}
+                          tagImages={tagImages}
+                          size="xs"
+                          onClick={() =>
+                            setSelectedTag({
+                              id: player.equippedTag!.id,
+                              ownerName: player.name,
+                              tier: player.equippedTag!.tier,
+                            })
+                          }
+                          title={`${player.name} 的招牌称号：${player.equippedTag.displayName}`}
+                        />
+                      )}
+                      {isMe && <span className="waiting-tag waiting-tag--me">我</span>}
+                      {isOwnerSeat && <span className="waiting-tag waiting-tag--owner">房主</span>}
+                      {kind === "ai" && (
+                        <span className="waiting-tag waiting-tag--ai">
+                          AI · {aiDifficultyLabel(player.aiDifficulty)}
+                        </span>
+                      )}
+                    </strong>
+                    <em>{player.connected ? "已就位" : "离线"}</em>
+                  </span>
+                  {isOwner && kind === "ai" && (
+                    <div className="waiting-seat-actions">
+                      <button
+                        type="button"
+                        className="waiting-seat-action-btn"
+                        disabled={startingNow || renamingAiId !== null}
+                        onClick={() => handleRerollAiName(player)}
+                        title="随机抽取一个新名字"
+                      >
+                        {renamingAiId === player.id ? "换名中…" : "🎲 换名"}
+                      </button>
+                      <button
+                        type="button"
+                        className="waiting-seat-action-btn"
+                        disabled={startingNow || renamingAiId !== null}
+                        onClick={() => openRenameModal(player)}
+                        title="自定义这个 AI 的名字"
+                      >
+                        ✏️ 改名
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
-            }
-            const isMe = !embed && player.id === me.id;
-            const isOwnerSeat = player.id === game.roomOwnerId;
-            return (
-              <li
-                key={key}
-                className={`waiting-seat${isMe ? " waiting-seat--me" : ""}${player.connected ? "" : " waiting-seat--off"}`}
-              >
-                <span className="waiting-seat-avatar" aria-hidden>
-                  {player.name.slice(0, 1)}
-                </span>
-                <span className="waiting-seat-body">
-                  <strong>
-                    {player.name}
-                    {player.equippedTag && (
-                      <PlayerTagBadge
-                        tag={toBadgeVisualInput(player.equippedTag)}
-                        tagImages={tagImages}
-                        size="xs"
-                        onClick={() =>
-                          setSelectedTag({
-                            id: player.equippedTag!.id,
-                            ownerName: player.name,
-                            tier: player.equippedTag!.tier,
-                          })
-                        }
-                        title={`${player.name} 的招牌称号：${player.equippedTag.displayName}`}
-                      />
-                    )}
-                    {isMe && <span className="waiting-tag waiting-tag--me">我</span>}
-                    {isOwnerSeat && <span className="waiting-tag waiting-tag--owner">房主</span>}
-                    {kind === "ai" && (
-                      <span className="waiting-tag waiting-tag--ai">
-                        AI · {aiDifficultyLabel(player.aiDifficulty)}
-                      </span>
-                    )}
-                  </strong>
-                  <em>{player.connected ? "已就位" : "离线"}</em>
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+            })}
+          </ul>
+        </section>
 
         {isOwner ? (
           <section className="waiting-owner" aria-label="对局设置">
+            <div className="waiting-section-kicker">⚙️ 对局设置</div>
             <div className="waiting-setting">
               <div className="waiting-setting-label">
                 <strong>本局人数</strong>
@@ -381,31 +572,6 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
               </div>
             </div>
 
-            <div className="waiting-setting">
-              <div className="waiting-setting-label">
-                <strong>邀请权限</strong>
-                <em>默认全员可邀人凑局；开启限定后只有你能发邀请</em>
-              </div>
-              <div className="waiting-segments" role="group" aria-label="邀请权限">
-                <button
-                  type="button"
-                  className={!game.ownerOnlyInvite ? "is-active" : ""}
-                  onClick={() => updateRoom({ ownerOnlyInvite: false })}
-                  disabled={startingNow}
-                >
-                  全员可邀
-                </button>
-                <button
-                  type="button"
-                  className={game.ownerOnlyInvite ? "is-active" : ""}
-                  onClick={() => updateRoom({ ownerOnlyInvite: true })}
-                  disabled={startingNow}
-                >
-                  仅房主可邀
-                </button>
-              </div>
-            </div>
-
             <button
               type="button"
               className="btn btn-primary waiting-start"
@@ -433,6 +599,246 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
           </section>
         )}
 
+        {!embed && (
+          <section className="waiting-recruit-hub" aria-label="拉人凑局">
+            <div className="waiting-hub-head">
+              <div className="waiting-hub-title-row">
+                <strong>📣 拉人凑局</strong>
+                {activeRecruit && (
+                  <span className="waiting-recruit-status">🟢 招人中 · 剩 {recruitRemainMins} 分钟</span>
+                )}
+              </div>
+              {isOwner && (
+                <div className="waiting-hub-perm" role="group" aria-label="邀请权限">
+                  <button
+                    type="button"
+                    className={!game.ownerOnlyInvite ? "is-active" : ""}
+                    onClick={() => updateRoom({ ownerOnlyInvite: false })}
+                    disabled={startingNow}
+                  >
+                    全员可邀
+                  </button>
+                  <button
+                    type="button"
+                    className={game.ownerOnlyInvite ? "is-active" : ""}
+                    onClick={() => updateRoom({ ownerOnlyInvite: true })}
+                    disabled={startingNow}
+                  >
+                    仅房主可邀
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="playhall-right-tabs waiting-hub-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recruitHubTab === "recruit"}
+                className={`playhall-right-tab${recruitHubTab === "recruit" ? " is-active" : ""}`}
+                onClick={() => setRecruitHubTab("recruit")}
+              >
+                <span>📣 公开招人</span>
+                {activeRecruit && <span className="waiting-hub-dot" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recruitHubTab === "online"}
+                className={`playhall-right-tab${recruitHubTab === "online" ? " is-active" : ""}`}
+                onClick={() => setRecruitHubTab("online")}
+              >
+                <span>👥 邀请在线</span>
+                {invitableCount > 0 && (
+                  <span className="playhall-right-tab__count">{invitableCount}</span>
+                )}
+              </button>
+            </div>
+
+            {recruitHubTab === "recruit" ? (
+              <>
+                {activeRecruit && !recruitEditing ? (
+                  <div className="waiting-recruit-active">
+                    <div className="waiting-recruit-preview">
+                      {activeRecruit.tags.length > 0 && (
+                        <div className="recruit-card__tags">
+                          {activeRecruit.tags.map((t) => (
+                            <span key={t} className="recruit-tag-pill">
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {activeRecruit.message && (
+                        <p className="waiting-recruit-quote">“{activeRecruit.message}”</p>
+                      )}
+                      <small>由 {activeRecruit.publisherName} 发布 · 满人或开局会自动撤下</small>
+                    </div>
+
+                    {canManageRecruit ? (
+                      <div className="waiting-recruit-actions">
+                        <button
+                          type="button"
+                          className="btn btn-gold btn-sm"
+                          disabled={recruitBusy || summonCooldownSec > 0}
+                          onClick={handleSummonIdle}
+                        >
+                          {summonCooldownSec > 0
+                            ? `⚡ 召唤冷却 ${summonCooldownSec}s`
+                            : `⚡ 一键召唤空闲玩家（当前 ${idleCount} 人空闲）`}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={recruitBusy}
+                          onClick={() => {
+                            setRecruitTags(activeRecruit.tags);
+                            setRecruitMessage(activeRecruit.message);
+                            setRecruitFeedback(null);
+                            setRecruitEditing(true);
+                          }}
+                        >
+                          ✏️ 修改 / 续期
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={recruitBusy}
+                          onClick={handleCloseRecruit}
+                        >
+                          撤下招人
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="waiting-recruit-hint">
+                        {!isLoggedIn
+                          ? "登录后且在房主允许时，可修改招人信息或一键召唤空闲玩家"
+                          : recruitBlockedByOwner
+                            ? "房主已开启「仅房主可邀」，当前仅房主可调整招人公告"
+                            : null}
+                      </p>
+                    )}
+                  </div>
+                ) : !isLoggedIn ? (
+                  <div className="waiting-recruit-guest-box">
+                    <p>🔒 登录后即可挂牌到首页招人厅，并一键召唤大厅空闲玩家</p>
+                    <small>未登录游客也可以点左上角「复制邀请」发给好友，或直接切到旁边邀请在线玩家</small>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setRecruitHubTab("online")}
+                    >
+                      切换到「邀请在线」→
+                    </button>
+                  </div>
+                ) : recruitBlockedByOwner ? (
+                  <div className="waiting-recruit-guest-box">
+                    <p>房主已开启「仅房主可邀」，当前仅房主可以发布公开招人公告</p>
+                  </div>
+                ) : recruitFull ? (
+                  <div className="waiting-recruit-guest-box">
+                    <p>当前真人座位已满，无需继续公开招人</p>
+                  </div>
+                ) : (
+                  <form className="waiting-recruit-form" onSubmit={handlePublishRecruit}>
+                    <div className="waiting-recruit-step">
+                      <span className="waiting-recruit-step-label">
+                        1. 选择风格标签（选填，节奏氛围可多选）
+                      </span>
+                      <div className="waiting-recruit-groups">
+                        {RECRUIT_TAG_GROUPS.map((group) => (
+                          <div key={group.key} className="waiting-recruit-group">
+                            <span className="waiting-recruit-group-label">{group.label}</span>
+                            <div className="waiting-recruit-tags">
+                              {group.tags.map((tag) => {
+                                const selected = recruitTags.includes(tag);
+                                return (
+                                  <button
+                                    key={tag}
+                                    type="button"
+                                    className={`waiting-recruit-tag-btn${selected ? " is-selected" : ""}`}
+                                    onClick={() => toggleRecruitTag(group.key, tag)}
+                                  >
+                                    {tag}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="waiting-recruit-step">
+                      <span className="waiting-recruit-step-label">2. 写一句招呼语（选填）</span>
+                      <div className="waiting-recruit-input-wrap">
+                        <input
+                          type="text"
+                          className="input"
+                          value={recruitMessage}
+                          maxLength={RECRUIT_MESSAGE_MAX}
+                          disabled={recruitBusy}
+                          onChange={(e) => setRecruitMessage(e.target.value)}
+                          placeholder="如：缺 2 个真人，不开 AI"
+                        />
+                        <span className="waiting-recruit-char-count">
+                          {Array.from(recruitMessage).length}/{RECRUIT_MESSAGE_MAX}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="waiting-recruit-submit-row">
+                      <button
+                        type="submit"
+                        className="btn btn-gold btn-sm"
+                        disabled={
+                          recruitBusy ||
+                          (recruitTags.length === 0 && recruitMessage.trim().length === 0)
+                        }
+                      >
+                        {recruitBusy ? "处理中…" : activeRecruit ? "保存并续期" : "📣 发布到招人厅"}
+                      </button>
+                      {recruitEditing && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setRecruitEditing(false);
+                            setRecruitFeedback(null);
+                          }}
+                        >
+                          取消
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {recruitFeedback && (
+                  <p
+                    className={`waiting-recruit-feedback ${
+                      recruitFeedback.kind === "ok" ? "is-ok" : "is-err"
+                    }`}
+                    role="status"
+                  >
+                    {recruitFeedback.text}
+                  </p>
+                )}
+              </>
+            ) : (
+              <OnlinePlayersPanel
+                account={account}
+                guestName={me.name}
+                tagImages={tagImages}
+                mode="waiting"
+                keepSubscribed={!embed}
+                inviteDisabledReason={inviteBlockedReason}
+                onAccountUpdated={(acc) => setAccount(acc)}
+              />
+            )}
+          </section>
+        )}
+
         <div className="waiting-foot">
           {!embed && onOpenIssueFeedback && (
             <button
@@ -452,40 +858,6 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
         variant="brief"
         onClose={() => setSelectedTag(null)}
       />
-
-      {inviteModalOpen && !embed && (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label="邀请在线玩家"
-          onClick={() => setInviteModalOpen(false)}
-        >
-          <div
-            className="modal-box waiting-invite-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              className="modal-close-btn"
-              onClick={() => setInviteModalOpen(false)}
-              aria-label="关闭"
-              style={{ position: "absolute", top: "0.9rem", right: "0.9rem" }}
-            >
-              ✕
-            </button>
-            <OnlinePlayersPanel
-              account={account}
-              guestName={me.name}
-              tagImages={tagImages}
-              mode="waiting"
-              keepSubscribed={!embed}
-              inviteDisabledReason={inviteBlockedReason}
-              onAccountUpdated={(acc) => setAccount(acc)}
-            />
-          </div>
-        </div>
-      )}
 
       {difficultyHelpOpen && (
         <div
@@ -531,6 +903,87 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
             >
               我知道了
             </button>
+          </div>
+        </div>
+      )}
+
+      {renameTarget && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="自定义 AI 名字"
+          onClick={() => {
+            if (!renamingAiId) setRenameTarget(null);
+          }}
+        >
+          <div
+            className="modal-box waiting-diff-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => {
+                if (!renamingAiId) setRenameTarget(null);
+              }}
+              aria-label="关闭"
+              style={{ position: "absolute", top: "0.9rem", right: "0.9rem" }}
+            >
+              ✕
+            </button>
+            <h3 className="waiting-diff-modal-title">修改 AI 名字</h3>
+            <form className="waiting-rename-form" onSubmit={handleSubmitCustomAiName}>
+              <div className="waiting-rename-input-row">
+                <input
+                  type="text"
+                  className="input waiting-rename-input"
+                  value={renameDraft}
+                  maxLength={12}
+                  autoFocus
+                  placeholder="输入 1–12 个字符的昵称"
+                  onChange={(e) => {
+                    setRenameDraft(e.target.value);
+                    if (renameError) setRenameError(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm waiting-rename-reroll-btn"
+                  disabled={renamingAiId !== null}
+                  onClick={() => {
+                    const targetPlayer = aiPlayers.find((p) => p.id === renameTarget.id);
+                    if (targetPlayer) handleRerollAiName(targetPlayer);
+                  }}
+                  title="随机抽一个名字"
+                >
+                  🎲 随机
+                </button>
+              </div>
+              <p className="waiting-rename-hint">支持 1–12 个字符，不能与本桌其他玩家重名。</p>
+              {renameError && (
+                <p className="waiting-error" role="alert" style={{ margin: 0 }}>
+                  {renameError}
+                </p>
+              )}
+              <div className="waiting-rename-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={renamingAiId !== null}
+                  onClick={() => setRenameTarget(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={renamingAiId !== null || renameDraft.trim().length === 0}
+                >
+                  {renamingAiId === renameTarget.id ? "保存中…" : "保存名字"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

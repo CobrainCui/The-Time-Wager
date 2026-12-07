@@ -64,6 +64,7 @@ interface OnlinePlayersPanelProps {
   mode?: "lobby" | "waiting";
   keepSubscribed?: boolean;
   inviteDisabledReason?: string | null;
+  headerExtra?: React.ReactNode;
   onAccountUpdated?: (acc: PlayerAccount) => void;
   onRequireGuestName?: (msg: string) => void;
   onInviteFromLobby?: (targetPresenceId: string) => void;
@@ -83,6 +84,7 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = ({
   mode = "lobby",
   keepSubscribed = false,
   inviteDisabledReason = null,
+  headerExtra,
   onAccountUpdated,
   onRequireGuestName,
   onInviteFromLobby,
@@ -387,15 +389,18 @@ export const OnlinePlayersPanel: React.FC<OnlinePlayersPanelProps> = ({
             {players.length} 人可见{invitableTotal > 0 ? ` · ${invitableTotal} 可邀` : ""}
           </span>
         </div>
-        <button
-          type="button"
-          className="online-refresh-btn"
-          onClick={() => socket.emit("requestOnlinePlayers")}
-          title="刷新列表"
-          aria-label="刷新在线玩家列表"
-        >
-          ↻ 刷新
-        </button>
+        <div className="online-panel-head-actions">
+          <button
+            type="button"
+            className="online-refresh-btn"
+            onClick={() => socket.emit("requestOnlinePlayers")}
+            title="刷新列表"
+            aria-label="刷新在线玩家列表"
+          >
+            ↻ 刷新
+          </button>
+          {headerExtra}
+        </div>
       </div>
 
       <div className={`online-visibility-bar${selfVisible ? " is-on" : ""}`}>

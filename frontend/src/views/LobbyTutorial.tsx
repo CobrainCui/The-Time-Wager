@@ -20,6 +20,7 @@ interface Props {
 
 export const LobbyTutorial: React.FC<Props> = ({ playerName, onClose }) => {
   const [step, setStep] = useState(0);
+  const [ruleAgentOpen, setRuleAgentOpen] = useState(false);
   const total = TUTORIAL_SLIDES.length;
   const fitViewport = useMediaQuery("(min-width: 1024px)", false);
 
@@ -32,16 +33,33 @@ export const LobbyTutorial: React.FC<Props> = ({ playerName, onClose }) => {
     window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   }, [step]);
 
-  // 键盘翻页：← → 上一页/下一页，Esc 关闭
+  // 键盘翻页：← → 上一页/下一页，Esc 关闭（输入框打字时与规则助手展开时不误触发）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "ArrowRight") setStep((s) => Math.min(s + 1, total - 1));
-      else if (e.key === "ArrowLeft") setStep((s) => Math.max(s - 1, 0));
-      else if (e.key === "Escape") onClose();
+      const target = (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
+      const isTyping =
+        !!target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (e.key === "ArrowRight") {
+        if (isTyping) return;
+        setStep((s) => Math.min(s + 1, total - 1));
+      } else if (e.key === "ArrowLeft") {
+        if (isTyping) return;
+        setStep((s) => Math.max(s - 1, 0));
+      } else if (e.key === "Escape") {
+        if (ruleAgentOpen) {
+          setRuleAgentOpen(false);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [total, onClose]);
+  }, [total, onClose, ruleAgentOpen]);
 
   const goPrev = () => setStep((s) => Math.max(s - 1, 0));
   const goNext = () => setStep((s) => Math.min(s + 1, total - 1));
@@ -114,7 +132,12 @@ export const LobbyTutorial: React.FC<Props> = ({ playerName, onClose }) => {
           </div>
         </div>
       </div>
-      <RuleAgentChat />
+      <RuleAgentChat
+        mode="rail-dock"
+        open={ruleAgentOpen}
+        onOpenChange={setRuleAgentOpen}
+        highlight={step === 0 || step === total - 1}
+      />
     </div>
   );
 };

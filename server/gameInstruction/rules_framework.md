@@ -12,8 +12,8 @@
 > `BUFF_USAGE` 为历史兼容阶段，当前道具卡已在 `INVESTMENT` 阶段内使用。
 
 ### 1.2 推进顺序
-1. `ROOM_WAITING`：建房、认座、准备。
-2. 主持 `adminStartGame` → `ERA_INTRO`（第 1 时代）。
+1. `ROOM_WAITING`：建房、认座、选择人数规模（4–6 人）、AI 难度（休闲/标准/困难）与邀请权限；可发布公开招人公告或邀请在线玩家。
+2. 主持 `adminStartGame` 或房主 `playerStartGame` → `ERA_INTRO`（第 1 时代）。
 3. `ERA_INTRO`：全员 ready → 进入 `INVESTMENT`（同时开启投资倒计时与道具窗口）。
 4. `INVESTMENT`：全员 ready（或倒计时归零自动提交）→ 触发结算。
    - 若 `currentEra > 4` → `COMMUNITY_NAMING`；否则 → `SETTLEMENT`。
@@ -21,7 +21,8 @@
 6. `advanceRound` 内：
    - `roundInEra += 1`；`roundInEra > 2` 触发换代：`roundInEra = 1; currentEra += 1`。
    - 换代后 `currentEra > 4` → `COMMUNITY_NAMING`；否则 `updateEraCard` + 清过期风险项目 + `AUCTION` → 主持 `adminEndAuction` → `ERA_INTRO`。
-7. `COMMUNITY_NAMING` → `finalizeCommunityName` → `GAME_OVER`（人格分析 + 归档 + 社区榜刷新）。
+7. `COMMUNITY_NAMING` → `finalizeCommunityName` → `GAME_OVER`（触发人格轻卡、21 枚称号判定、完整复盘、账号战绩归档与社区榜刷新；房主可点「再来一局」回等待房）。
+8. **局中暂停 / 自动暂停**：在 `ERA_INTRO / AUCTION / INVESTMENT / SETTLEMENT / COMMUNITY_NAMING` 阶段，房主（或房主离线时其他在线真人）可手动暂停，冻结倒计时与 AI；也可「暂停并回首页」，之后在首页点击「继续上次对局」恢复。所有真人离线时系统自动暂停，防止无人时继续推进。
 
 ### 1.3 时代与轮次结构
 - **4 个时代（currentEra = 1→4）**，每代 **2 轮（roundInEra = 1, 2）**，全场 **8 个全局回合（globalRound = 1→8）**。

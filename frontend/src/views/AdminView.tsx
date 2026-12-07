@@ -1303,6 +1303,36 @@ export const AdminView: React.FC<Props> = ({
         {!game.isLabExperiment && (
           <AdminRoomShoutBar roomId={game.roomId} humanPlayers={humanPlayers} />
         )}
+        {!game.isLabExperiment && game.phase === "ROOM_WAITING" && game.recruitment && (
+          <div
+            style={{
+              marginTop: "0.65rem",
+              padding: "0.6rem 0.9rem",
+              borderRadius: "0.85rem",
+              background: "rgba(16,185,129,0.08)",
+              border: "1px solid rgba(16,185,129,0.28)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "0.6rem",
+              fontSize: uiRem(0.8),
+            }}
+          >
+            <span style={{ color: "#a7f3d0" }}>
+              📣 公开招人中（{game.recruitment.publisherName}）：
+              {game.recruitment.tags.length > 0 && ` [${game.recruitment.tags.join(" · ")}]`}
+              {game.recruitment.message && ` 「${game.recruitment.message}」`}
+            </span>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => emit("adminClearRoomRecruit")}
+            >
+              撤下招人
+            </button>
+          </div>
+        )}
       </div>
 
       {(Object.keys(game.aiFailures ?? {}).length > 0 || aiPreflightNote) && (

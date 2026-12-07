@@ -195,6 +195,7 @@ describe("onlinePresence", () => {
     assert.equal(byName.get("打牌C")?.status, "playing");
     assert.equal(byName.get("同房游客")?.inMyRoom, true);
     assert.equal(snap.invitableCount, 2); // 空闲游客 + 等待B
+    assert.equal(snap.idleCount, 1); // 仅空闲游客
 
     // ownerOnlyInvite blocks non-owner s-a2 when enabled
     roomA.ownerOnlyInvite = true;
@@ -495,5 +496,68 @@ describe("onlinePresence", () => {
       now: 2000 + INVITE_COOLDOWN_MS + 2000,
     });
     assert.equal(invAfterUnblock.ok, true);
+  });
+
+  it("summonIdlePlayersForRoom only invites discoverable idle players and attaches recruit info", () => {
+    initPlayerAuthPersistence(tempStorePath());
+    const regOwner = registerPlayerAccount({
+      username: "SummonOwner",
+      password: "password123",
+      nickname: "招人房主",
+    });
+    const regIdle = registerPlayerAccount({
+      username: "SummonIdle",
+      password: "password123",
+      nickname: "空闲甲",
+    });
+    const regHidden = registerPlayerAccount({
+      username: "SummonHidden",
+      password: "password123",
+      nickname: "隐身乙",
+    });
+    const regPlaying = registerPlayerAccount({
+      username: "SummonPlaying",
+      password: "password123",
+      nickname: "牌桌丙",
+    });
+    assert.ok(regOwner.ok && regIdle.ok && regHidden.ok && regPlaying.ok);
+    if (!regOwner.ok || !regIdle.ok || !regHidden.ok || !regPlaying.ok) return;
+
+    setAccountOnlineDiscoverable(regOwner.account.id, true);
+    setAccountOnlineDiscoverable(regIdle.account.id, true);
+    setAccountOnlineDiscoverable(regHidden.account.id, false);
+    setAccountOnlineDiscoverable(regPlaying.account.id, true);
+
+    const store = new OnlinePresenceStore();
+    store.syncConnection({ socketId: "s-owner", accountId: regOwner.account.id });
+    store.syncConnection({ socketId: "s-idle", accountId: regIdle.account.id });
+    store.syncConnection({ socketId: "s-hidden", accountId: regHidden.account.id });
+    store.syncConnection({ socketId: "s-playing", accountId: regPlaying.account.id });
+
+    const rWait = createInitialGame("SUMMON1", []);
+    rWait.players.push(
+      makeHumanPlayer({ id: "p-o", name: "招人房主", socketId: "s-owner", accountId: regOwner.account.id })
+    );
+    const rPlay = createInitialGame("SUMMON2", []);
+    rPlay.phase = "INVESTMENT";
+    rPlay.players.push(
+      makeHumanPlayer({ id: "p-p", name: "牌桌丙", socketId: "s-playing", accountId: regPlaying.account.id })
+    );
+    const rooms = { SUMMON1: rWait, SUMMON2: rPlay };
+
+    const res = store.summonIdlePlayersForRoom({
+      fromSocketId: "s-owner",
+      fromRoomId: "SUMMON1",
+      rooms,
+      recruitMessage: "缺 2 人纯真人局",
+      recruitTags: ["纯真人局"],
+      now: 5000,
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.equal(res.sent.length, 1);
+    assert.equal(res.sent[0].invite.toName, "空闲甲");
+    assert.equal(res.sent[0].invite.recruitMessage, "缺 2 人纯真人局");
+    assert.deepEqual(res.sent[0].invite.recruitTags, ["纯真人局"]);
   });
 });

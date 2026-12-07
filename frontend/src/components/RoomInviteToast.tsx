@@ -17,6 +17,8 @@ export interface IncomingRoomInvite {
   humanCount?: number;
   aiCount?: number;
   targetSeats?: number;
+  recruitMessage?: string;
+  recruitTags?: string[];
   expiresAt: number;
 }
 
@@ -83,7 +85,11 @@ export const RoomInviteToast: React.FC<Props> = ({
       <div className="room-invite-toast" role="alert" aria-live="assertive">
         <div className="room-invite-toast-head">
           <div className="room-invite-toast-title-row">
-            <span className="room-invite-toast-kicker">房间邀请</span>
+            <span className="room-invite-toast-kicker">
+              {invite.recruitMessage || (invite.recruitTags && invite.recruitTags.length > 0)
+                ? "📣 招人召集邀请"
+                : "房间邀请"}
+            </span>
             {invites.length > 1 && (
               <div className="room-invite-toast-pager">
                 <button
@@ -145,6 +151,16 @@ export const RoomInviteToast: React.FC<Props> = ({
               {aiCount > 0 ? ` + ${aiCount} AI` : ""}
             </span>
           </div>
+          {(invite.recruitMessage || (invite.recruitTags && invite.recruitTags.length > 0)) && (
+            <div className="room-invite-recruit-note">
+              {invite.recruitTags && invite.recruitTags.length > 0 && (
+                <span className="room-invite-recruit-tags">
+                  {invite.recruitTags.join(" · ")}
+                </span>
+              )}
+              {invite.recruitMessage && <span>“{invite.recruitMessage}”</span>}
+            </div>
+          )}
           {switchingRoom && (
             <div className="room-invite-toast-warn">
               接受将退出当前房间 {currentRoomId}

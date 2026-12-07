@@ -48,6 +48,8 @@ export interface PendingRoomInvite {
   humanCount: number;
   aiCount: number;
   targetSeats: number;
+  recruitMessage?: string;
+  recruitTags?: string[];
   createdAt: number;
   expiresAt: number;
 }
@@ -375,6 +377,7 @@ export class OnlinePresenceStore {
     outgoingInvites: OutgoingInviteView[];
     blockedPlayers: BlockedSenderView[];
     invitableCount: number;
+    idleCount: number;
   } {
     const conn = this.connections.get(socketId);
     const selfIdentityKey = conn ? this.identityKeyForConnection(conn) : null;
@@ -389,9 +392,13 @@ export class OnlinePresenceStore {
       : allVisible;
 
     let invitableCount = 0;
+    let idleCount = 0;
     const mapped: OnlinePlayerView[] = [];
     for (const p of others) {
       const inMyRoom = Boolean(viewerRoomId && p.status === "waiting" && p.roomId === viewerRoomId);
+      if (p.status === "idle") {
+        idleCount += 1;
+      }
       if (p.status === "idle" || (p.status === "waiting" && !inMyRoom)) {
         invitableCount += 1;
       }
@@ -456,6 +463,7 @@ export class OnlinePresenceStore {
       outgoingInvites,
       blockedPlayers,
       invitableCount,
+      idleCount,
     };
   }
 
@@ -561,6 +569,8 @@ export class OnlinePresenceStore {
     targetPresenceId: string;
     rooms: Record<string, GameState>;
     fromIp?: string;
+    recruitMessage?: string;
+    recruitTags?: string[];
     now?: number;
   }):
     | {
@@ -645,6 +655,10 @@ export class OnlinePresenceStore {
       humanCount,
       aiCount,
       targetSeats,
+      ...(input.recruitMessage ? { recruitMessage: input.recruitMessage } : {}),
+      ...(input.recruitTags && input.recruitTags.length > 0
+        ? { recruitTags: [...input.recruitTags] }
+        : {}),
       createdAt: now,
       expiresAt: now + INVITE_TTL_MS,
     };
@@ -662,6 +676,79 @@ export class OnlinePresenceStore {
       targetSocketIds,
       cooldownUntil,
     };
+  }
+
+  summonIdlePlayersForRoom(input: {
+    fromSocketId: string;
+    fromRoomId: string | undefined;
+    rooms: Record<string, GameState>;
+    fromIp?: string;
+    recruitMessage?: string;
+    recruitTags?: string[];
+    now?: number;
+  }):
+    | {
+        ok: true;
+        sent: Array<{ invite: PendingRoomInvite; targetSocketIds: string[] }>;
+        skippedCount: number;
+      }
+    | { ok: false; message: string } {
+    const now = input.now ?? Date.now();
+    this.sweepExpired(now);
+
+    const roomId = input.fromRoomId;
+    const game = roomId ? input.rooms[roomId] : undefined;
+    if (!game) {
+      return { ok: false, message: "请先进入或创建一个房间" };
+    }
+    if (game.phase !== "ROOM_WAITING") {
+      return { ok: false, message: "对局已开始，无法再召唤玩家" };
+    }
+    const inviterSeat = game.players.find(
+      (p) => !isAiPlayer(p) && p.socketId === input.fromSocketId && p.connected
+    );
+    if (!inviterSeat) {
+      return { ok: false, message: "未找到你的房间座位" };
+    }
+    if (game.ownerOnlyInvite && game.roomOwnerId && inviterSeat.id !== game.roomOwnerId) {
+      return { ok: false, message: "房主已开启「仅房主可邀」" };
+    }
+    const humanCount = game.players.filter((p) => !isAiPlayer(p)).length;
+    if (humanCount >= MAX_HUMAN_SEATS) {
+      return { ok: false, message: "房间满 6 人了" };
+    }
+
+    const fromConn = this.connections.get(input.fromSocketId);
+    const fromIdentityKey = fromConn ? this.identityKeyForConnection(fromConn) : undefined;
+    const visible = this.listVisibleEntries(input.rooms);
+    const idleTargets = visible.filter(
+      (entry) =>
+        entry.status === "idle" &&
+        entry.roomId !== game.roomId &&
+        entry.identityKey !== fromIdentityKey
+    );
+
+    const sent: Array<{ invite: PendingRoomInvite; targetSocketIds: string[] }> = [];
+    let skippedCount = 0;
+    for (const target of idleTargets) {
+      const res = this.createRoomInvite({
+        fromSocketId: input.fromSocketId,
+        fromRoomId: game.roomId,
+        targetPresenceId: target.presenceId,
+        rooms: input.rooms,
+        fromIp: input.fromIp,
+        recruitMessage: input.recruitMessage,
+        recruitTags: input.recruitTags,
+        now,
+      });
+      if (res.ok) {
+        sent.push({ invite: res.invite, targetSocketIds: res.targetSocketIds });
+      } else {
+        skippedCount += 1;
+      }
+    }
+
+    return { ok: true, sent, skippedCount };
   }
 
   peekInviteForResponder(input: {

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { socket } from "../socket";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
   clearGameSession,
   loadGameSession,
@@ -14,6 +16,12 @@ import { PlayerTagBadge, toBadgeVisualInput } from "../components/PlayerTagBadge
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
 import { OfficialInboxTrigger } from "../components/OfficialMessagesLayer";
+import { RuleAgentChat } from "../components/ruleAgent/RuleAgentChat";
+import {
+  HomeLobbyDrawer,
+  PublicRecruitBoard,
+  type PublicRecruitRoomView,
+} from "../components/PublicRecruitBoard";
 import {
   OnlinePlayersPanel,
   loadGuestOnlineVisible,
@@ -145,6 +153,17 @@ export const Lobby: React.FC<Props> = ({
   const [busyInviteTarget, setBusyInviteTarget] = useState<string | null>(null);
   const [guestDiscoverable, setGuestDiscoverable] = useState<boolean>(() => loadGuestOnlineVisible());
   const [privacyQuickBusy, setPrivacyQuickBusy] = useState(false);
+  const [recruitRooms, setRecruitRooms] = useState<PublicRecruitRoomView[]>([]);
+  const isDesktop = useMediaQuery("(min-width: 1024px)", true);
+  const [homeDrawerOverride, setHomeDrawerOverride] = useState<"open" | "closed" | null>(null);
+  const [homeDrawerTab, setHomeDrawerTab] = useState<"recruit" | "online" | null>(null);
+  const [guestPromptState, setGuestPromptState] = useState<{
+    mode: "go_online" | "invite";
+    targetPresenceId?: string;
+  } | null>(null);
+  const [guestDraftName, setGuestDraftName] = useState("");
+  const [playRightTab, setPlayRightTab] = useState<"recruit" | "online" | null>(null);
+  const [joiningRecruitRoomId, setJoiningRecruitRoomId] = useState<string | null>(null);
   const busyInviteTargetRef = useRef<string | null>(null);
   const inviteCreateTimerRef = useRef<number | null>(null);
   const nicknameInputRef = useRef<HTMLInputElement>(null);
@@ -262,6 +281,7 @@ export const Lobby: React.FC<Props> = ({
       }
       setBusy(null);
       setBusyInviteTarget(null);
+      setJoiningRecruitRoomId(null);
     };
     const onJoined = () => {
       clearBusy();
@@ -289,11 +309,24 @@ export const Lobby: React.FC<Props> = ({
         );
       }
     };
+    const onRecruitRooms = (payload: { rooms?: PublicRecruitRoomView[] }) => {
+      if (Array.isArray(payload?.rooms)) {
+        setRecruitRooms(payload.rooms);
+      }
+    };
+    const onConnectRecruit = () => {
+      socket.emit("requestPublicRecruitRooms");
+    };
     socket.on("playerJoined", onJoined);
     socket.on("deviceClaimPending", clearBusy);
     socket.on("error", onError);
     socket.on("roomInviteError", onInviteError);
     socket.on("onlinePlayersUpdate", onOnlineList);
+    socket.on("publicRecruitRoomsUpdate", onRecruitRooms);
+    socket.on("connect", onConnectRecruit);
+    if (socket.connected) {
+      socket.emit("requestPublicRecruitRooms");
+    }
     return () => {
       if (inviteCreateTimerRef.current != null) {
         window.clearTimeout(inviteCreateTimerRef.current);
@@ -304,6 +337,8 @@ export const Lobby: React.FC<Props> = ({
       socket.off("error", onError);
       socket.off("roomInviteError", onInviteError);
       socket.off("onlinePlayersUpdate", onOnlineList);
+      socket.off("publicRecruitRoomsUpdate", onRecruitRooms);
+      socket.off("connect", onConnectRecruit);
     };
   }, []);
 
@@ -364,15 +399,16 @@ export const Lobby: React.FC<Props> = ({
     }, 6000);
   };
 
-  const handleInviteFromLobby = (targetPresenceId: string) => {
-    if (!cleanName) {
+  const sendLobbyInvite = (targetPresenceId: string, playerName: string) => {
+    const trimmed = playerName.trim();
+    if (!trimmed) {
       setError("先填个昵称再邀请");
       nicknameInputRef.current?.focus();
       return;
     }
     if (busy !== null) return;
     setError(null);
-    saveNickname(cleanName);
+    saveNickname(trimmed);
     setBusy("create");
     setBusyInviteTarget(targetPresenceId);
     if (inviteCreateTimerRef.current != null) {
@@ -384,10 +420,14 @@ export const Lobby: React.FC<Props> = ({
       inviteCreateTimerRef.current = null;
     }, 7000);
     socket.emit("createRoomAndInvite", {
-      name: cleanName,
+      name: trimmed,
       playerAuthToken: getPlayerAuthToken() ?? undefined,
       targetPresenceId,
     });
+  };
+
+  const handleInviteFromLobby = (targetPresenceId: string) => {
+    sendLobbyInvite(targetPresenceId, cleanName);
   };
 
   const joinExisting = () => {
@@ -401,6 +441,23 @@ export const Lobby: React.FC<Props> = ({
     }
     setBusy("join");
     joinRoom(roomId);
+  };
+
+  const handleJoinRecruitRoom = (targetRoomId: string) => {
+    const cleanRoom = normalizeRoomCode(targetRoomId);
+    if (!cleanRoom || busy !== null) return;
+    const resolvedName = cleanName || account?.nickname?.trim() || "";
+    setRoomId(cleanRoom);
+    if (!resolvedName) {
+      navigateTo("play");
+      setError(`已为你填好房间号 ${cleanRoom}，先起个昵称就能加入`);
+      window.requestAnimationFrame(() => nicknameInputRef.current?.focus());
+      return;
+    }
+    if (!cleanName) setName(resolvedName);
+    setJoiningRecruitRoomId(cleanRoom);
+    setBusy("join");
+    joinRoom(cleanRoom, resolvedName);
   };
 
   const resumeSession = () => {
@@ -465,28 +522,68 @@ export const Lobby: React.FC<Props> = ({
     ? Boolean(account.onlineDiscoverable)
     : guestDiscoverable && Boolean(cleanName);
 
-  const handleQuickHideOnline = async () => {
+  const handleToggleOnlineVisible = async () => {
     if (privacyQuickBusy) return;
+    const nextVisible = !isOnlineVisible;
     if (account) {
       setPrivacyQuickBusy(true);
       try {
-        const updated = await setOnlineDiscoverable(false);
+        const updated = await setOnlineDiscoverable(nextVisible);
         setAccount(updated);
         socket.emit("presenceSync", {
           playerAuthToken: getPlayerAuthToken() ?? undefined,
         });
-        showToast("已切回隐身，不会再收到公开邀请", "info");
+        showToast(
+          nextVisible
+            ? "已开启公开在线，招人房主可以一键招呼你啦"
+            : "已切回隐身，不会再收到公开邀请",
+          nextVisible ? "success" : "info"
+        );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "切换隐身失败", "error");
+        showToast(err instanceof Error ? err.message : "切换在线状态失败", "error");
       } finally {
         setPrivacyQuickBusy(false);
       }
       return;
     }
-    saveGuestOnlineVisible(false);
-    setGuestDiscoverable(false);
-    socket.emit("presenceSync", { guestName: cleanName, guestVisible: false });
-    showToast("已切回隐身，不会再收到公开邀请", "info");
+    if (!nextVisible) {
+      saveGuestOnlineVisible(false);
+      setGuestDiscoverable(false);
+      socket.emit("presenceSync", { guestName: cleanName, guestVisible: false });
+      showToast("已切回隐身，不会再收到公开邀请", "info");
+      return;
+    }
+    if (!cleanName) {
+      setGuestDraftName(name);
+      setGuestPromptState({ mode: "go_online" });
+      return;
+    }
+    saveGuestOnlineVisible(true);
+    setGuestDiscoverable(true);
+    socket.emit("presenceSync", { guestName: cleanName, guestVisible: true });
+    showToast("已开启公开在线，招人房主可以一键招呼你啦", "success");
+  };
+
+  const submitGuestPrompt = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guestPromptState) return;
+    const trimmed = guestDraftName.trim().slice(0, 12);
+    if (!trimmed) {
+      showToast("请先输入 1–12 字昵称", "error");
+      return;
+    }
+    setName(trimmed);
+    saveNickname(trimmed);
+    const currentPrompt = guestPromptState;
+    setGuestPromptState(null);
+    if (currentPrompt.mode === "go_online") {
+      saveGuestOnlineVisible(true);
+      setGuestDiscoverable(true);
+      socket.emit("presenceSync", { guestName: trimmed, guestVisible: true });
+      showToast("已开启公开在线，招人房主可以一键招呼你啦", "success");
+    } else if (currentPrompt.targetPresenceId) {
+      sendLobbyInvite(currentPrompt.targetPresenceId, trimmed);
+    }
   };
 
   const unlockedCount = account
@@ -504,6 +601,16 @@ export const Lobby: React.FC<Props> = ({
       ? "⏸ 已暂停"
       : "继续对局";
 
+  const effectiveRightTab: "recruit" | "online" =
+    playRightTab ?? (recruitRooms.length > 0 ? "recruit" : "online");
+
+  const homeDrawerOpen =
+    homeDrawerOverride !== null
+      ? homeDrawerOverride === "open"
+      : isDesktop && recruitRooms.length > 0;
+  const effectiveHomeTab: "recruit" | "online" =
+    homeDrawerTab ?? (recruitRooms.length > 0 ? "recruit" : "online");
+
   const renderTopAccountBar = () => (
     <div className="lobby-topbar-account">
       {onOpenOfficialInbox && (
@@ -513,18 +620,20 @@ export const Lobby: React.FC<Props> = ({
           onClick={onOpenOfficialInbox}
         />
       )}
-      {isOnlineVisible && (
-        <button
-          type="button"
-          className="lobby-online-pill"
-          disabled={privacyQuickBusy}
-          onClick={() => void handleQuickHideOnline()}
-          title="你当前处于「公开在线」状态，点击可一键切回隐身"
-        >
-          <span className="lobby-online-pill-dot" aria-hidden />
-          <span>公开在线</span>
-        </button>
-      )}
+      <button
+        type="button"
+        className={`lobby-online-pill${isOnlineVisible ? " is-on" : " is-off"}`}
+        disabled={privacyQuickBusy}
+        onClick={() => void handleToggleOnlineVisible()}
+        title={
+          isOnlineVisible
+            ? "你当前处于「公开在线」状态，点击可一键切回隐身"
+            : "你当前处于「隐身」状态，点击开启公开在线，方便其他玩家邀请你开局"
+        }
+      >
+        <span className="lobby-online-pill-dot" aria-hidden />
+        <span>{isOnlineVisible ? "公开在线" : "当前隐身"}</span>
+      </button>
       {account ? (
         <>
           <button
@@ -569,6 +678,9 @@ export const Lobby: React.FC<Props> = ({
   return (
     <>
       {tutorialOpen && <LobbyTutorial playerName={name} onClose={() => setTutorialOpen(false)} />}
+      {!tutorialOpen && (view === "home" || view === "play") && (
+        <RuleAgentChat mode="rail-dock" />
+      )}
 
       {view === "exhibition" ? (
         <PlayerExhibitionPage
@@ -724,25 +836,58 @@ export const Lobby: React.FC<Props> = ({
               )}
             </section>
 
-            <section className="playhall-online-card" aria-label="在线玩家">
-              <OnlinePlayersPanel
-                account={account}
-                guestName={name}
-                tagImages={tagImages}
-                mode="lobby"
-                onAccountUpdated={(acc) => setAccount(acc)}
-                onRequireGuestName={(msg) => {
-                  setError(msg);
-                  nicknameInputRef.current?.focus();
-                }}
-                onInviteFromLobby={handleInviteFromLobby}
-                busyInviteTarget={busyInviteTarget}
-              />
+            <section className="playhall-online-card" aria-label="招人厅与在线玩家">
+              <div className="playhall-right-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveRightTab === "recruit"}
+                  className={`playhall-right-tab${effectiveRightTab === "recruit" ? " is-active" : ""}`}
+                  onClick={() => setPlayRightTab("recruit")}
+                >
+                  <span>📣 正在招人</span>
+                  {recruitRooms.length > 0 && (
+                    <span className="playhall-right-tab__count">{recruitRooms.length}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveRightTab === "online"}
+                  className={`playhall-right-tab${effectiveRightTab === "online" ? " is-active" : ""}`}
+                  onClick={() => setPlayRightTab("online")}
+                >
+                  <span>👥 在线玩家</span>
+                </button>
+              </div>
+              {effectiveRightTab === "recruit" ? (
+                <PublicRecruitBoard
+                  rooms={recruitRooms}
+                  tagImages={tagImages}
+                  joiningRoomId={joiningRecruitRoomId}
+                  onJoinRoom={handleJoinRecruitRoom}
+                  onRefresh={() => socket.emit("requestPublicRecruitRooms")}
+                />
+              ) : (
+                <OnlinePlayersPanel
+                  account={account}
+                  guestName={name}
+                  tagImages={tagImages}
+                  mode="lobby"
+                  onAccountUpdated={(acc) => setAccount(acc)}
+                  onRequireGuestName={(msg) => {
+                    setError(msg);
+                    nicknameInputRef.current?.focus();
+                  }}
+                  onInviteFromLobby={handleInviteFromLobby}
+                  busyInviteTarget={busyInviteTarget}
+                />
+              )}
             </section>
           </main>
         </div>
       ) : (
-        <div className="lobby-home-page">
+        <div className={`lobby-home-page${homeDrawerOpen && isDesktop ? " has-drawer-open" : ""}`}>
           <div className="lobby-art-bg" aria-hidden="true" />
           <div className="lobby-art-scrim" aria-hidden="true" />
 
@@ -789,6 +934,9 @@ export const Lobby: React.FC<Props> = ({
               >
                 <span className="lobby-quad-icon" aria-hidden>⚔️</span>
                 <span className="lobby-quad-label">开始对弈</span>
+                {recruitRooms.length > 0 && (
+                  <span className="lobby-quad-badge">{recruitRooms.length} 桌招人中</span>
+                )}
               </button>
 
               <button
@@ -837,6 +985,47 @@ export const Lobby: React.FC<Props> = ({
               </p>
             )}
           </main>
+
+          <HomeLobbyDrawer
+            open={homeDrawerOpen}
+            isDesktop={isDesktop}
+            activeTab={effectiveHomeTab}
+            recruitCount={recruitRooms.length}
+            onChangeTab={(tab) => setHomeDrawerTab(tab)}
+            onToggleOpen={(nextOpen) => setHomeDrawerOverride(nextOpen ? "open" : "closed")}
+            onGoCreate={() => navigateTo("play")}
+            recruitContent={
+              <PublicRecruitBoard
+                rooms={recruitRooms}
+                tagImages={tagImages}
+                joiningRoomId={joiningRecruitRoomId}
+                onJoinRoom={handleJoinRecruitRoom}
+                onRefresh={() => socket.emit("requestPublicRecruitRooms")}
+              />
+            }
+            onlineContent={
+              <OnlinePlayersPanel
+                account={account}
+                guestName={name}
+                tagImages={tagImages}
+                mode="lobby"
+                onAccountUpdated={(acc) => setAccount(acc)}
+                onRequireGuestName={() => {
+                  setGuestDraftName(name);
+                  setGuestPromptState({ mode: "go_online" });
+                }}
+                onInviteFromLobby={(targetId) => {
+                  if (!cleanName) {
+                    setGuestDraftName("");
+                    setGuestPromptState({ mode: "invite", targetPresenceId: targetId });
+                    return;
+                  }
+                  handleInviteFromLobby(targetId);
+                }}
+                busyInviteTarget={busyInviteTarget}
+              />
+            }
+          />
         </div>
       )}
 
@@ -845,6 +1034,65 @@ export const Lobby: React.FC<Props> = ({
         onClose={() => setFeedbackOpen(false)}
         source="lobby"
       />
+      {guestPromptState &&
+        createPortal(
+          <div
+            className="official-popup-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="设置临时昵称"
+            onClick={() => setGuestPromptState(null)}
+          >
+            <form
+              className="guest-online-modal animate-scaleIn"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={submitGuestPrompt}
+            >
+              <h3>
+                {guestPromptState.mode === "invite" ? "先起个昵称再邀请" : "先起个临时昵称"}
+              </h3>
+              <p>其他玩家会在在线列表中看到这个名字（1–12 字），或者也可以直接登录账号。</p>
+              <input
+                type="text"
+                className="input"
+                value={guestDraftName}
+                maxLength={12}
+                autoFocus
+                placeholder="输入昵称（1–12 字）"
+                onChange={(e) => setGuestDraftName(e.target.value.slice(0, 12))}
+              />
+              <div className="guest-online-modal__actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setGuestPromptState(null);
+                    openLoginModal("login", null);
+                  }}
+                >
+                  去登录账号
+                </button>
+                <div className="guest-online-modal__right">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setGuestPromptState(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-gold btn-sm"
+                    disabled={!guestDraftName.trim()}
+                  >
+                    {guestPromptState.mode === "invite" ? "确认并发送邀请" : "确认并公开在线"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
       <PlayerAuthModal
         open={authModalOpen}
         account={account}
