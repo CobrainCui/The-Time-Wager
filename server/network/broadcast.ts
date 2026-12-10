@@ -12,6 +12,7 @@ import { serializationForMemberSocket } from "./adminPerspective.js";
 import type { SettlementBaseline } from "../logic/settlementBaseline.js";
 import { computeWealthRanks } from "../util/playerRank.js";
 import { AI_CONFIG } from "../ai/aiConfig.js";
+import { guideOfSocket } from "../state/guideSeat.js";
 import type { Socket } from "socket.io";
 
 const HIDDEN_INVESTMENT_PHASES = new Set<GameState["phase"]>(["INVESTMENT", "BUFF_USAGE"]);
@@ -57,6 +58,30 @@ function projectsForViewer(
   });
 }
 
+/** 掉线处理卡片：只下发票数与选项，谁投了什么不下发 */
+export function dropoutVoteForViewer(game: GameState) {
+  const vote = (game.dropoutVotes ?? []).find((v) => !v.resolvedAt);
+  if (!vote) return null;
+  const counts: Record<string, number> = {};
+  for (const choice of vote.options) counts[choice] = 0;
+  for (const choice of Object.values(vote.ballots)) {
+    counts[choice] = (counts[choice] ?? 0) + 1;
+  }
+  return {
+    id: vote.id,
+    targetPlayerId: vote.targetPlayerId,
+    targetName: vote.targetName,
+    reason: vote.reason,
+    startedAt: vote.startedAt,
+    endsAt: vote.endsAt,
+    mode: vote.mode,
+    options: vote.options,
+    eligibleCount: vote.eligibleVoterIds.length,
+    castCount: Object.keys(vote.ballots).length,
+    counts,
+  };
+}
+
 export function transactionsForViewer(
   transactions: Transaction[],
   viewerPlayerId: string | null | undefined,
@@ -72,6 +97,8 @@ export function serializeGameForClient(
   viewerPlayerId?: string | null
 ) {
   const isGodView = extra.isGodView === true;
+  const isGuideView = extra.isGuideView === true;
+  const revealAll = isGodView || isGuideView;
   const { transactions, transactionLog } = transactionsForViewerPayload(
     game.transactions,
     viewerPlayerId ?? null,
@@ -113,6 +140,10 @@ export function serializeGameForClient(
     gamePausedFrozeInvestmentTimer: _gamePausedFrozeInvestmentTimer,
     lastActivityAt: _lastActivityAt,
     recruitment: rawRecruitment,
+    // 讲解席 / 掉线投票 / AI 编辑锁内部字段（含 socketId、票据、逐票），下方按视角重新下发
+    guide: _guideRaw,
+    dropoutVotes: _dropoutVotesRaw,
+    aiEditLocks: rawAiEditLocks,
     ...gamePublic
   } = game;
   const hideInvestments = HIDDEN_INVESTMENT_PHASES.has(game.phase);
@@ -166,16 +197,16 @@ export function serializeGameForClient(
     aiTurnStatuses: rawAiTurnStatuses ?? {},
     aiChatStatuses: aiChatStatusesForViewer,
     ...(game.lastSettlement ? { lastSettlement: lastSettlementForViewer } : {}),
-    activeProjects: projectsForViewer(game.activeProjects, viewerPlayerId ?? null, isGodView),
+    activeProjects: projectsForViewer(game.activeProjects, viewerPlayerId ?? null, revealAll),
     uncompletedProjects: projectsForViewer(
       game.uncompletedProjects,
       viewerPlayerId ?? null,
-      isGodView
+      revealAll
     ),
     completedProjects: projectsForViewer(
       game.completedProjects,
       viewerPlayerId ?? null,
-      isGodView
+      revealAll
     ),
     chatGroups,
     groupMessages,
@@ -226,6 +257,35 @@ export function serializeGameForClient(
           ...(ownLotteryOffer ? { pendingLotteryOffer: ownLotteryOffer } : {}),
           ...(ownWealthAdjust ? { pendingWealthAdjustment: ownWealthAdjust } : {}),
         }),
+    // 讲解员视角：看全部投资/出价明细与 AI 推理，但私聊仍不下发（下方 transactions 过滤）
+    ...(isGuideView
+      ? {
+          isGuideView: true,
+          ...(typeof extra.guideId === "string" ? { guideId: extra.guideId } : {}),
+          auctionBids: game.auctionBids ?? [],
+          aiDecisions: (game.aiDecisions ?? []).slice(-120),
+        }
+      : {}),
+    dropoutPolicy: game.dropoutPolicy ?? "vote",
+    dropoutVote: isGodView ? null : dropoutVoteForViewer(game),
+    guide: game.guide
+      ? {
+          id: game.guide.id,
+          name: game.guide.name,
+          connected: game.guide.connected,
+        }
+      : null,
+    aiRosterRevision: game.aiRosterRevision ?? 0,
+    ...(!isGodView && rawAiEditLocks
+      ? {
+          aiEditLocks: Object.fromEntries(
+            Object.entries(rawAiEditLocks).map(([playerId, lock]) => [
+              playerId,
+              { holderId: lock.holderId, holderName: lock.holderName, until: lock.until },
+            ])
+          ),
+        }
+      : {}),
     readyPlayers: Array.from(game.readyPlayers),
     phaseFinished: Array.from(game.phaseFinished),
     drawnProjects: Array.from(game.drawnProjects),
@@ -257,9 +317,9 @@ export function serializeGameForClient(
         isGodView
           ? { slackedBy: p.slackedBy ?? [], slackEnergyLost: p.slackEnergyLost ?? [] }
           : { slackedBy: [] as string[], slackEnergyLost: [] as number[] };
-      const visibleToViewer = isGodView || p.id === viewerPlayerId;
+      const visibleToViewer = revealAll || p.id === viewerPlayerId;
       const { energy, ...restWithoutEnergy } = rest;
-      const energyField = energyVisibleToViewer(isGodView, visibleToViewer)
+      const energyField = energyVisibleToViewer(revealAll, visibleToViewer)
         ? { energy }
         : {};
       if (visibleToViewer) {
@@ -347,6 +407,14 @@ export function emitSerializedGameUpdate(
   const isSuperAdmin = socket.data.isSuperAdmin === true;
   if (isSuperAdmin) {
     socket.emit("gameUpdate", serializeGameForClient(game, { isGodView: true }, null));
+    return;
+  }
+  const guide = guideOfSocket(game, socket.id);
+  if (guide) {
+    socket.emit(
+      "gameUpdate",
+      serializeGameForClient(game, { isGuideView: true, guideId: guide.id }, null)
+    );
     return;
   }
   const { extra, viewerPlayerId } = serializationForMemberSocket(

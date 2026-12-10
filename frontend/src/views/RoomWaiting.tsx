@@ -106,7 +106,10 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setDifficultyHelpOpen(false);
-        if (!renamingAiId) setRenameTarget(null);
+        if (!renamingAiId) {
+          if (renameTarget) socket.emit("releaseAiEditLock", { playerId: renameTarget.id });
+          setRenameTarget(null);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -239,6 +242,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     aiDifficulty?: string;
     fillAi?: boolean;
     ownerOnlyInvite?: boolean;
+    dropoutPolicy?: "vote" | "host";
   }) => {
     setError(null);
     socket.emit("playerUpdateRoom", patch);
@@ -311,6 +315,32 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     setRenameError(null);
     setRenameTarget({ id: player.id, currentName: player.name });
     setRenameDraft(player.name);
+    // 先占 30 秒编辑锁，别人会看到「xxx 正在修改」（D3）
+    socket.emit(
+      "acquireAiEditLock",
+      { playerId: player.id },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) setRenameError(res.error ?? "这个 AI 正在被其他人修改");
+      }
+    );
+  };
+
+  const closeRenameModal = () => {
+    if (renamingAiId) return;
+    if (renameTarget) socket.emit("releaseAiEditLock", { playerId: renameTarget.id });
+    setRenameTarget(null);
+  };
+
+  /** 玩家自己选座位：坐讲解席后本局不参赛 */
+  const sitOnGuideSeat = () => {
+    setError(null);
+    socket.emit(
+      "takeGuideSeat",
+      { roomId: game.roomId, name: me.name },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) setError(res.error ?? "讲解席暂时不可用");
+      }
+    );
   };
 
   const handleRerollAiName = (player: Player) => {
@@ -329,7 +359,11 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     }, 8000);
     socket.emit(
       "playerRenameAi",
-      { playerId: player.id, mode: "reroll" },
+      {
+        playerId: player.id,
+        mode: "reroll",
+        expectedRevision: game.aiRosterRevision ?? 0,
+      },
       (res?: { ok?: boolean; playerId?: string; name?: string; error?: string }) => {
         if (settled) return;
         settled = true;
@@ -358,7 +392,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       return;
     }
     if (trimmed === renameTarget.currentName) {
-      setRenameTarget(null);
+      closeRenameModal();
       return;
     }
     setRenameError(null);
@@ -373,13 +407,19 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     }, 8000);
     socket.emit(
       "playerRenameAi",
-      { playerId: targetId, mode: "custom", name: trimmed },
+      {
+        playerId: targetId,
+        mode: "custom",
+        name: trimmed,
+        expectedRevision: game.aiRosterRevision ?? 0,
+      },
       (res?: { ok?: boolean; error?: string }) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
         setRenamingAiId(null);
         if (res?.ok) {
+          socket.emit("releaseAiEditLock", { playerId: targetId });
           setRenameTarget(null);
         } else {
           setRenameError(res?.error || "改名失败，请重试");
@@ -494,6 +534,34 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
           </div>
 
           <ul className="waiting-seats">
+            <li className="waiting-seat waiting-seat--guide">
+              <span className="waiting-seat-avatar" aria-hidden>
+                🎙
+              </span>
+              <span className="waiting-seat-body">
+                <strong>{game.guide ? `讲解员：${game.guide.name}` : "讲解席"}</strong>
+                <em>
+                  {game.guide
+                    ? game.guide.connected
+                      ? "已就位 · 本局不参赛"
+                      : "暂时离线，重连会自动回席"
+                    : "老玩家带场专用：看得全、管节奏、不参赛"}
+                </em>
+              </span>
+              {!game.guide && !embed && (
+                <div className="waiting-seat-actions">
+                  <button
+                    type="button"
+                    className="waiting-seat-action-btn"
+                    disabled={startingNow}
+                    onClick={sitOnGuideSeat}
+                    title="坐上讲解席后本局不下场参赛"
+                  >
+                    🎙 坐讲解席
+                  </button>
+                </div>
+              )}
+            </li>
             {seats.map(({ key, kind, player }) => {
               if (kind === "empty" || !player) {
                 return (
@@ -544,28 +612,35 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                     </strong>
                     <em>{player.connected ? "已就位" : "离线"}</em>
                   </span>
-                  {isOwner && kind === "ai" && (
-                    <div className="waiting-seat-actions">
-                      <button
-                        type="button"
-                        className="waiting-seat-action-btn"
-                        disabled={startingNow || renamingAiId !== null}
-                        onClick={() => handleRerollAiName(player)}
-                        title="随机抽取一个新名字"
-                      >
-                        {renamingAiId === player.id ? "换名中…" : "🎲 换名"}
-                      </button>
-                      <button
-                        type="button"
-                        className="waiting-seat-action-btn"
-                        disabled={startingNow || renamingAiId !== null}
-                        onClick={() => openRenameModal(player)}
-                        title="自定义这个 AI 的名字"
-                      >
-                        ✏️ 改名
-                      </button>
-                    </div>
-                  )}
+                  {!embed && kind === "ai" && (() => {
+                    const lock = game.aiEditLocks?.[player.id];
+                    const lockedByOther = Boolean(
+                      lock && lock.holderId !== me.id && lock.until > Date.now()
+                    );
+                    const lockHint = lockedByOther ? `${lock!.holderName} 正在修改` : undefined;
+                    return (
+                      <div className="waiting-seat-actions">
+                        <button
+                          type="button"
+                          className="waiting-seat-action-btn"
+                          disabled={startingNow || renamingAiId !== null || lockedByOther}
+                          onClick={() => handleRerollAiName(player)}
+                          title={lockHint ?? "随机抽取一个新名字"}
+                        >
+                          {renamingAiId === player.id ? "换名中…" : "🎲 换名"}
+                        </button>
+                        <button
+                          type="button"
+                          className="waiting-seat-action-btn"
+                          disabled={startingNow || renamingAiId !== null || lockedByOther}
+                          onClick={() => openRenameModal(player)}
+                          title={lockHint ?? "自定义这个 AI 的名字"}
+                        >
+                          ✏️ 改名
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </li>
               );
             })}
@@ -664,6 +739,31 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                     {aiDifficultyLabel(d)}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="waiting-setting">
+              <div className="waiting-setting-label">
+                <strong>有人掉线久了怎么办</strong>
+                <em>开局后锁定；讲解员在「房主决定」模式下也能决定</em>
+              </div>
+              <div className="waiting-segments" role="group" aria-label="掉线处理方式">
+                <button
+                  type="button"
+                  className={(game.dropoutPolicy ?? "vote") === "vote" ? "is-active" : ""}
+                  onClick={() => updateRoom({ dropoutPolicy: "vote" })}
+                  disabled={startingNow}
+                >
+                  大家投票
+                </button>
+                <button
+                  type="button"
+                  className={game.dropoutPolicy === "host" ? "is-active" : ""}
+                  onClick={() => updateRoom({ dropoutPolicy: "host" })}
+                  disabled={startingNow}
+                >
+                  房主决定
+                </button>
               </div>
             </div>
 
@@ -1064,7 +1164,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
           aria-modal="true"
           aria-label="自定义 AI 名字"
           onClick={() => {
-            if (!renamingAiId) setRenameTarget(null);
+            if (!renamingAiId) closeRenameModal();
           }}
         >
           <div
@@ -1075,7 +1175,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
               type="button"
               className="modal-close-btn"
               onClick={() => {
-                if (!renamingAiId) setRenameTarget(null);
+                if (!renamingAiId) closeRenameModal();
               }}
               aria-label="关闭"
               style={{ position: "absolute", top: "0.9rem", right: "0.9rem" }}
@@ -1121,7 +1221,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={renamingAiId !== null}
-                  onClick={() => setRenameTarget(null)}
+                  onClick={closeRenameModal}
                 >
                   取消
                 </button>

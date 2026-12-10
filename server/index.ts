@@ -39,6 +39,7 @@ import {
   invalidateAccountPresence,
   notifyAdminsOfficialMessagesChanged,
   revokeRoomInvites,
+  runDropoutSweep,
   sweepPresenceAndInvites,
 } from "./network/socketHandlers.js";
 import { sweepExpiredRoomRecruitments } from "./state/roomRecruitment.js";
@@ -1486,6 +1487,7 @@ const EMPTY_ROOM_TTL_MS = 30 * 60 * 1000;
 const INVESTMENT_CLOCK_SYNC_MS = 15_000;
 let lastRoomSweepAt = 0;
 let lastOfficialMessageSweepAt = 0;
+let lastDropoutSweepAt = 0;
 const investmentClockSyncAt = new Map<string, number>();
 
 setInterval(() => {
@@ -1528,6 +1530,21 @@ setInterval(() => {
     }
   });
   sweepPresenceAndInvites(io, now);
+  // 掉线处理（G 节）：连续离线 3 分钟开卡片，卡片到点出结果
+  if (now - lastDropoutSweepAt >= 5_000) {
+    lastDropoutSweepAt = now;
+    for (const game of Object.values(rooms)) {
+      if (game.isLabExperiment) continue;
+      try {
+        runDropoutSweep(io, game);
+      } catch (error) {
+        console.error(
+          `[dropout] room ${game.roomId} sweep failed:`,
+          error instanceof Error ? error.message : error
+        );
+      }
+    }
+  }
   if (now - lastOfficialMessageSweepAt >= 10_000) {
     lastOfficialMessageSweepAt = now;
     if (sweepExpiredOfficialMessages(now)) {
@@ -1544,8 +1561,9 @@ setInterval(() => {
   let removedRecruitRoom = false;
   for (const [rid, game] of Object.entries(rooms)) {
     if (game.isLabExperiment) continue;
-    // AI 不算「有人在线」；没有在线真人的房间按阶段 TTL 回收
-    const hasOnlineHuman = game.players.some((p) => p.connected && !p.isAI);
+    // AI 不算「有人在线」；没有在线真人的房间按阶段 TTL 回收（讲解员在线也不回收）
+    const hasOnlineHuman =
+      game.players.some((p) => p.connected && !p.isAI) || game.guide?.connected === true;
     if (hasOnlineHuman) continue;
     const ttl =
       game.phase === "GAME_OVER"

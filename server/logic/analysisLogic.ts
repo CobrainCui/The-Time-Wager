@@ -409,6 +409,11 @@ export function analyzeGamePersona(game: GameState) {
   }
 
   for (const { player: p, social, scores } of prepared) {
+    // AI 替打过的座位不计入人格判定（G 节：取最保守处理）
+    if ((p.aiTakeoverRounds ?? 0) > 0) {
+      delete p.analysisResult;
+      continue;
+    }
     const persona = classifyFateSketch(scores, FateSketchThresholds, {
       allowBridge: bridgeAllowedIds.has(p.id),
     });

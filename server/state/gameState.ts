@@ -169,7 +169,7 @@ export interface LotteryOffer {
   offerId: string;
   playerId: string;
   amount: number;
-  /** 线上随机骰子点数 1–6；主持手动开奖或旧档可能缺省 */
+  /** 线上随机骰子点数 1–20（点数 ×10 为奖金）；主持手动开奖或旧档可能缺省 */
   roll?: number;
   /** 随机源：random.org / 服务端加密随机 / 主持手动 */
   source?: "random.org" | "server" | "manual";
@@ -200,7 +200,7 @@ export interface LotteryCompletedDeal {
   enteredAmount?: number;
   /** 入账时是否套用了点石成金 */
   goldApplied?: boolean;
-  /** 线上随机骰子点数 1–6 */
+  /** 线上随机骰子点数 1–20（点数 ×10 为奖金） */
   roll?: number;
   /** 随机源：random.org / 服务端加密随机 / 主持手动 */
   source?: "random.org" | "server" | "manual";
@@ -447,6 +447,20 @@ export interface Player {
   aiModelOverride?: string;
   /** 管理端展示用：该 AI 实际使用的模型名（不含 Key） */
   aiModelLabel?: string;
+
+  // === 掉线处理（G 节） ===
+  /** 本条连接最后一次离线的时间；在线时清空 */
+  offlineSince?: number;
+  /** AI 接管中：座位仍是真人，但由 AI 代打 */
+  aiTakeover?: boolean;
+  /** AI 接管开始时间 */
+  aiTakeoverStartedAt?: number;
+  /** AI 替打的完整轮数（用于「AI 替你打了 N 轮」与人格分析排除） */
+  aiTakeoverRounds?: number;
+  /** 精力重新分配后冻结的座位：照常结算，不再投入、不再领精力 */
+  seatFrozen?: boolean;
+  /** 「再等等」后下一次可以再问的时间 */
+  dropoutAskAfter?: number;
   // === 6AI 实验室字段 ===
   isAgent?: boolean;
   agentIndex?: number;
@@ -552,6 +566,8 @@ export interface GainBreakdown {
   penalty?: number;
   /** 风险项目投爆时扣回的历史收益（负值，已计入 base）；用于结算页单独列账 */
   clawback?: number;
+  /** 风险项目投爆时【保险】赔付（正值，已计入 base）；用于结算页单独列账 */
+  insurance?: number;
 }
 
 export type AdminProjectAdjustEntry =
@@ -566,8 +582,6 @@ export type AdminProjectAdjustEntry =
       kind: "withdraw";
       projectId: number;
       phase: "INVESTMENT" | "SETTLEMENT";
-  /** 风险项目投爆时【保险】赔付（正值，已计入 base）；用于结算页单独列账 */
-  insurance?: number;
     };
 
 export interface SettlementProjectResult {
@@ -597,6 +611,37 @@ export interface RoomRecruitment {
   publishedAt: number;
   expiresAt: number;
   lastSummonAt?: number;
+}
+
+/** 讲解席（D 节）：不参赛、不进结算与排名，线下熟人局由带场人占用 */
+export interface GuideSeat {
+  id: string;
+  name: string;
+  socketId?: string;
+  reconnectToken?: string;
+  connected: boolean;
+  joinedAt: number;
+}
+
+/** 掉线处理选项（G 节） */
+export type DropoutChoice = "ai" | "rebalance" | "wait";
+
+export interface DropoutVote {
+  id: string;
+  targetPlayerId: string;
+  targetName: string;
+  /** offline：连续离线触发；force_start：「不等了直接开」触发 */
+  reason: "offline" | "force_start";
+  startedAt: number;
+  endsAt: number;
+  /** vote：在线真人投票；host：只由房主 / 讲解员决定 */
+  mode: "vote" | "host";
+  options: DropoutChoice[];
+  ballots: Record<string, DropoutChoice>;
+  eligibleVoterIds: string[];
+  resolvedAt?: number;
+  result?: DropoutChoice;
+  resolvedByName?: string;
 }
 
 export interface GameState {
@@ -723,6 +768,24 @@ export interface GameState {
   autoStartCancelled?: boolean;
   /** 等待房公开招人公告（满人/开局/过期自动清空） */
   recruitment?: RoomRecruitment;
+
+  // === 讲解员（D 节） ===
+  /** 讲解席：一局只能一个，不参赛、不进结算/排名/导出 */
+  guide?: GuideSeat;
+
+  // === 掉线处理（G 节） ===
+  /** 有人掉线久了怎么办：大家投票（默认）/ 房主决定；开局后锁定 */
+  dropoutPolicy?: "vote" | "host";
+  /** 进行中的掉线处理卡片（同一时刻最多一张） */
+  dropoutVotes?: DropoutVote[];
+  /** 座位冻结后，从下一轮发精力起按新人数重锁精力表 */
+  energyRelockPending?: boolean;
+
+  // === AI 名单编辑锁（D3） ===
+  /** AI 名单版本号：改名 / 换模型需带期望版本，防止两人同时改 */
+  aiRosterRevision?: number;
+  /** AI 编辑锁：点开改名框后 30 秒内只有持有人能提交 */
+  aiEditLocks?: Record<string, { holderId: string; holderName: string; until: number }>;
 
   // === 安全约束（人本 AI 原则） ===
   /** 危机窗口截止时间；窗口内 AI 不闲聊，只允许固定安全回复 */
@@ -885,6 +948,11 @@ export function createInitialGame(roomId: string, _playerNames: string[]): GameS
     ownerOnlyInvite: false,
     autoHostNextActionAt: undefined,
 
+    dropoutPolicy: "vote",
+    dropoutVotes: [],
+    aiRosterRevision: 0,
+    aiEditLocks: {},
+
     sessionTelemetry: emptySessionTelemetry(),
   };
 }
@@ -1022,6 +1090,14 @@ export function resetGameSession(game: GameState): void {
   game.pendingWealthAdjustments = undefined;
   game.pendingDeviceClaims = undefined;
   game.energyTableSize = undefined;
+  // 讲解员留在讲解席（D5）；掉线处理卡片与 AI 编辑锁回到默认
+  if (game.guide) {
+    game.guide.joinedAt = Date.now();
+  }
+  game.dropoutVotes = [];
+  game.energyRelockPending = undefined;
+  game.aiRosterRevision = 0;
+  game.aiEditLocks = {};
   game.roomCreatedAt = Date.now();
   game.autoStartAt = undefined;
   game.autoStartCancelled = true;

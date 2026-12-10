@@ -8,6 +8,7 @@ import { TutorialView } from "./views/TutorialView";
 import { BuffUsage } from "./views/BuffUsage";
 import { AuctionView } from "./views/AuctionView";
 import { RoomWaiting } from "./views/RoomWaiting";
+import { DropoutVoteCard } from "./components/DropoutVoteCard";
 import { PlayerChatSystem } from "./components/playerChat/PlayerChatSystem";
 import { AuctionConfirmModal } from "./components/AuctionConfirmModal";
 import { LotteryConfirmModal } from "./components/LotteryConfirmModal";
@@ -490,6 +491,12 @@ export default function GameRoom({
     >
       {!embed && (onExit || onOpenOfficialInbox || (isPausablePhase && canControlPause)) && (
         <div className="game-room-top-actions">
+          {game.guide && (
+            <span className="guide-badge-pill" title="本房讲解员（不下场参赛）">
+              🎙 讲解员：{game.guide.name}
+              {game.guide.connected ? "" : "（离线）"}
+            </span>
+          )}
           {onOpenOfficialInbox && (
             <OfficialInboxTrigger
               variant="ingame"
@@ -539,6 +546,16 @@ export default function GameRoom({
         className="game-room-main"
         style={!contained && !useSplitScroll && !embed ? { minHeight: "100vh" } : undefined}
       >
+        {!embed && !readOnly && game.dropoutVote && (
+          <DropoutVoteCard
+            vote={game.dropoutVote}
+            canVote={
+              game.dropoutVote.mode === "vote" &&
+              me.id !== game.dropoutVote.targetPlayerId &&
+              !me.seatFrozen
+            }
+          />
+        )}
         <div style={uiLocked ? { pointerEvents: "none" } : undefined}>
           {renderMainView()}
         </div>

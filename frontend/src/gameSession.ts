@@ -54,3 +54,50 @@ export function loadGameSession(): GameSession | null {
   }
   return null;
 }
+
+/** 讲解席凭证：刷新页面 / 断线后自动回到讲解席（D2） */
+const GUIDE_SESSION_KEY = "gydd_guide_session";
+
+export type GuideSession = {
+  roomId: string;
+  guideName: string;
+  guideId?: string;
+  reconnectToken?: string;
+};
+
+export function saveGuideSession(input: GuideSession): void {
+  const next: GuideSession = {
+    roomId: input.roomId.trim(),
+    guideName: input.guideName.trim(),
+    guideId: input.guideId,
+    reconnectToken: input.reconnectToken,
+  };
+  if (!next.roomId || !next.guideName) return;
+  localStorage.setItem(GUIDE_SESSION_KEY, JSON.stringify(next));
+}
+
+export function loadGuideSession(): GuideSession | null {
+  try {
+    const raw = localStorage.getItem(GUIDE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as GuideSession;
+    if (typeof parsed.roomId === "string" && typeof parsed.guideName === "string") {
+      return {
+        roomId: parsed.roomId.trim(),
+        guideName: parsed.guideName.trim(),
+        guideId: typeof parsed.guideId === "string" ? parsed.guideId : undefined,
+        reconnectToken:
+          typeof parsed.reconnectToken === "string" && parsed.reconnectToken
+            ? parsed.reconnectToken
+            : undefined,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function clearGuideSession(): void {
+  localStorage.removeItem(GUIDE_SESSION_KEY);
+}

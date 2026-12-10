@@ -202,4 +202,8 @@ function advanceRound(game: GameState) {
   });
 
   applyRoundEnergy(game);
+  // AI 接管的座位按轮计数，回来后提示「AI 替你打了 N 轮」
+  for (const p of game.players) {
+    if (p.aiTakeover) p.aiTakeoverRounds = (p.aiTakeoverRounds ?? 0) + 1;
+  }
 }

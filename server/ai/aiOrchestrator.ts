@@ -340,8 +340,14 @@ export function shiftAiRoomTimers(roomId: string, deltaMs: number): void {
   }
 }
 
+/**
+ * 本阶段由 AI 驱动的座位：正常 AI 座位，以及「AI 接管中」的真人座位（G 节）。
+ * 接管座位用的是本房默认难度和 1 号座位模型，回来时随时交还。
+ */
 function aiPlayers(game: GameState): Player[] {
-  return game.players.filter((p) => isAiPlayer(p) && p.connected);
+  return game.players.filter((p) =>
+    isAiPlayer(p) ? p.connected : p.aiTakeover === true
+  );
 }
 
 function logWarn(state: AiRoomState, message: string): void {
@@ -393,14 +399,14 @@ export function setAiTurnStatus(
       stage: patch.stage ?? "submitted",
     };
   } else {
+    // 上一条是「已提交」时（同一阶段再次思考，如拍卖被反超后重新出价），计时和状态从头算
+    const continuing = previous?.state === "thinking" ? previous : undefined;
     game.aiTurnStatuses[ai.id] = {
       state: "thinking",
       phase: game.phase,
       updatedAt: now(),
       startedAt: continuing?.startedAt ?? now(),
       stage: patch.stage ?? continuing?.stage ?? "thinking",
-    // 上一条是「已提交」时（同一阶段再次思考，如拍卖被反超后重新出价），计时和状态从头算
-    const continuing = previous?.state === "thinking" ? previous : undefined;
       ...(patch.maxWaitMs != null ? { maxWaitMs: patch.maxWaitMs } : previous?.maxWaitMs != null ? { maxWaitMs: previous.maxWaitMs } : {}),
       ...(patch.attempt != null ? { attempt: patch.attempt } : continuing?.attempt != null ? { attempt: continuing.attempt } : {}),
     };

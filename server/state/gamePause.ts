@@ -1,7 +1,8 @@
-import { GameState, Phase, Player } from "./gameState.js";
+import { GameState, Phase } from "./gameState.js";
 import { pauseAutoHostRoom, resumeAutoHostRoom, syncAutoAuctionDeadline } from "../host/autoHost.js";
 import { abortAuctionAiTurns, shiftAiRoomTimers } from "../ai/aiOrchestrator.js";
 import { hasConnectedHuman, hasHumanSeat } from "../util/roomHumans.js";
+import { canControlPause } from "./roomControl.js";
 
 export const PAUSABLE_PHASES = new Set<Phase>([
   "ERA_INTRO",
@@ -12,10 +13,11 @@ export const PAUSABLE_PHASES = new Set<Phase>([
   "COMMUNITY_NAMING",
 ]);
 
-export function canPlayerControlPause(game: GameState, player: Player): boolean {
-  if (player.isAI) return false;
-  const owner = game.players.find((p) => p.id === game.roomOwnerId);
-  return !owner || owner.id === player.id || !owner.connected;
+/** 能发起暂停 / 恢复的操作者：真人玩家或讲解员 */
+export type PauseActor = { id: string; name: string; isAI?: boolean };
+
+export function canPlayerControlPause(game: GameState, player: PauseActor): boolean {
+  return canControlPause(game, player);
 }
 
 export type PauseGameResult =
@@ -58,7 +60,7 @@ function applyPauseState(
 
 export function pauseGameByPlayer(
   game: GameState,
-  player: Player,
+  player: PauseActor,
   now = Date.now()
 ): PauseGameResult {
   if (!PAUSABLE_PHASES.has(game.phase)) {
@@ -123,7 +125,7 @@ export function pauseGameOnAllHumansOffline(
 
 export function resumeGameByPlayer(
   game: GameState,
-  player: Player,
+  player: PauseActor & { connected?: boolean },
   now = Date.now()
 ): ResumeGameResult {
   if (typeof game.gamePausedAt !== "number") {

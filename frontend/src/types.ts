@@ -261,6 +261,43 @@ export interface Player {
   agentIndex?: number;
   agentModel?: string;
   agentProvider?: string;
+  /** 掉线处理：AI 接管中（座位仍是本人，回来即交还） */
+  aiTakeover?: boolean;
+  /** AI 替打的完整轮数 */
+  aiTakeoverRounds?: number;
+  /** 精力重新分配后冻结的座位 */
+  seatFrozen?: boolean;
+  offlineSince?: number;
+}
+
+/** 讲解席（一局只能一个，不参赛） */
+export interface GuideSeatInfo {
+  id: string;
+  name: string;
+  connected: boolean;
+}
+
+export type DropoutChoice = "ai" | "rebalance" | "wait";
+
+/** 掉线处理卡片（服务端只下发票数） */
+export interface DropoutVoteView {
+  id: string;
+  targetPlayerId: string;
+  targetName: string;
+  reason: "offline" | "force_start";
+  startedAt: number;
+  endsAt: number;
+  mode: "vote" | "host";
+  options: DropoutChoice[];
+  eligibleCount: number;
+  castCount: number;
+  counts: Record<string, number>;
+}
+
+export interface AiEditLockView {
+  holderId: string;
+  holderName: string;
+  until: number;
 }
 
 export interface EventOption {
@@ -300,6 +337,8 @@ export interface GainBreakdown {
   penalty?: number;
   /** 风险项目投爆时扣回的历史收益（负值，已计入 base） */
   clawback?: number;
+  /** 风险项目投爆时【保险】赔付（已计入 base） */
+  insurance?: number;
 }
 
 export interface SettlementHistoryEntry {
@@ -337,8 +376,6 @@ export interface PublicFeedItem {
   kind: "lottery" | "auction" | "project" | "era" | "system";
   text: string;
   timestamp: number;
-  /** 风险项目投爆时【保险】赔付（已计入 base） */
-  insurance?: number;
 }
 
 export interface AiTurnStatus {
@@ -366,7 +403,7 @@ export interface LotteryOffer {
   offerId: string;
   playerId: string;
   amount: number;
-  /** 线上随机骰子点数 1–6 */
+  /** 线上随机骰子点数 1–20（点数 ×10 为奖金） */
   roll?: number;
   source?: LotterySource;
   drawnAt?: number;
@@ -440,6 +477,17 @@ export interface GameState {
   adminPerspectivePlayerId?: string | null;
   /** 上帝视角标记（仅管理端总览时下发） */
   isGodView?: boolean;
+  /** 讲解员视角（讲解员专用，可见全场投入/手牌/AI 推理） */
+  isGuideView?: boolean;
+  /** 讲解席（全员可见） */
+  guide?: GuideSeatInfo | null;
+  /** 有人掉线久了怎么办：大家投票 / 房主决定（开局后锁定） */
+  dropoutPolicy?: "vote" | "host";
+  /** 当前进行中的掉线处理卡片 */
+  dropoutVote?: DropoutVoteView | null;
+  /** AI 名单版本号与编辑锁（防止两人同时改名） */
+  aiRosterRevision?: number;
+  aiEditLocks?: Record<string, AiEditLockView>;
 
   currentEra: number;
   roundInEra: number;

@@ -25,11 +25,11 @@ const ACTIVE_ROUND_PHASES = new Set<GameState["phase"]>([
   "BUFF_USAGE",
 ]);
 
-/** 当前在线人数。离线空位不参与定档。 */
+/** 当前参与发精力的人数。离线空位与冻结座位不参与定档；AI 接管中的座位算在场。 */
 function seatedCount(game: GameState): number {
   let count = 0;
   for (const player of game.players) {
-    if (player.connected) count += 1;
+    if ((player.connected || player.aiTakeover) && !player.seatFrozen) count += 1;
   }
   return count;
 }
@@ -46,16 +46,18 @@ export function energyForRound(playerCount: number, era: number): number {
  * 换轮不传 relock，不改档。只有当时在线的玩家领到本轮精力；离线为 0，重连且尚未发放时再补。
  */
 export function applyRoundEnergy(game: GameState, options?: { relock?: boolean }): void {
-  if (options?.relock || game.energyTableSize == null) {
+  if (options?.relock || game.energyTableSize == null || game.energyRelockPending) {
     const seated = seatedCount(game);
     if (seated > 0) game.energyTableSize = seated;
+    game.energyRelockPending = undefined;
   }
   const count = game.energyTableSize ?? seatedCount(game);
   const energy = energyForRound(count, game.currentEra);
   if (energy <= 0) return;
   resetCoffeePurchasesForRound(game);
   for (const player of game.players) {
-    if (!player.connected) {
+    // 冻结座位（精力重新分配）不再领精力；AI 接管的座位照常领，由 AI 代打
+    if ((!player.connected && !player.aiTakeover) || player.seatFrozen) {
       player.energy = 0;
       player.receivedRoundEnergy = false;
       continue;

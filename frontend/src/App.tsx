@@ -7,11 +7,15 @@ import { Lobby } from "./views/Lobby";
 import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
 import {
   clearGameSession,
+  clearGuideSession,
   loadGameSession,
+  loadGuideSession,
   markGameSessionSuspended,
   saveGameSession,
+  saveGuideSession,
   saveReconnectToken,
 } from "./gameSession";
+import GuideView from "./views/GuideView";
 import {
   fetchCurrentPlayer,
   fetchTagImageVersions,
@@ -44,6 +48,24 @@ function tryRejoinFromSession() {
     reconnectToken: session.reconnectToken,
     playerAuthToken: getPlayerAuthToken() ?? undefined,
   });
+}
+
+/** 刷新 / 断线后自动回到讲解席（D2） */
+function tryRejoinGuideSeat() {
+  const session = loadGuideSession();
+  if (!session) return;
+  socket.emit(
+    "takeGuideSeat",
+    {
+      roomId: session.roomId,
+      name: session.guideName,
+      guideId: session.guideId,
+      reconnectToken: session.reconnectToken,
+    },
+    (res?: { ok?: boolean; error?: string }) => {
+      if (res && res.ok === false) clearGuideSession();
+    }
+  );
 }
 
 function loadCachedPlayerNickname(): string {
@@ -89,6 +111,7 @@ function App() {
   const [authVersion, setAuthVersion] = useState(0);
   const [officialInboxOpen, setOfficialInboxOpen] = useState(false);
   const [officialFeedbackOpen, setOfficialFeedbackOpen] = useState(false);
+  const [isGuideView, setIsGuideView] = useState(false);
 
   const gameRef = useRef<GameState | null>(null);
   const myPlayerIdRef = useRef<string>("");
@@ -111,7 +134,8 @@ function App() {
   useEffect(() => {
     const onConnect = () => {
       syncInitialPresence(accountNickRef.current);
-      tryRejoinFromSession();
+      if (loadGuideSession()) tryRejoinGuideSeat();
+      else tryRejoinFromSession();
     };
 
     const clearInviteBusy = () => {
@@ -121,7 +145,32 @@ function App() {
       }
       setInviteAcceptBusy(false);
     };
-    const onGameUpdate = (newGame: GameState) => setGame(newGame);
+    const onGameUpdate = (newGame: GameState) => {
+      if (newGame?.isGuideView) setIsGuideView(true);
+      setGame(newGame);
+    };
+    const onGuideJoined = (payload: {
+      roomId?: string;
+      guideId?: string;
+      name?: string;
+      reconnectToken?: string;
+    }) => {
+      if (!payload?.roomId || !payload?.name) return;
+      setIsGuideView(true);
+      setDeviceClaimWait(null);
+      clearGameSession();
+      saveGuideSession({
+        roomId: payload.roomId,
+        guideName: payload.name,
+        guideId: payload.guideId,
+        reconnectToken: payload.reconnectToken,
+      });
+    };
+    const onGuideLeft = () => {
+      setIsGuideView(false);
+      clearGuideSession();
+      setGame(null);
+    };
     const onPlayerJoined = ({ playerId, reconnectToken }: { playerId: string; reconnectToken?: string }) => {
       setDeviceClaimWait(null);
       clearInviteBusy();
@@ -283,6 +332,8 @@ function App() {
 
     socket.on("connect", onConnect);
     socket.on("gameUpdate", onGameUpdate);
+    socket.on("guideJoined", onGuideJoined);
+    socket.on("guideLeft", onGuideLeft);
     socket.on("playerJoined", onPlayerJoined);
     socket.on("deviceClaimPending", onDeviceClaimPending);
     socket.on("deviceClaimCancelled", onDeviceClaimCancelled);
@@ -305,13 +356,16 @@ function App() {
 
     if (socket.connected) {
       syncInitialPresence(accountNickRef.current);
-      tryRejoinFromSession();
+      if (loadGuideSession()) tryRejoinGuideSeat();
+      else tryRejoinFromSession();
     }
 
     return () => {
       cancelled = true;
       socket.off("connect", onConnect);
       socket.off("gameUpdate", onGameUpdate);
+      socket.off("guideJoined", onGuideJoined);
+      socket.off("guideLeft", onGuideLeft);
       socket.off("playerJoined", onPlayerJoined);
       socket.off("deviceClaimPending", onDeviceClaimPending);
       socket.off("deviceClaimCancelled", onDeviceClaimCancelled);
@@ -355,8 +409,16 @@ function App() {
     setMyPlayerId("");
   };
 
-  const handleSuspendToLobby = () => {
-    markGameSessionSuspended(true);
+  /** 讲解员离开讲解席：回到首页，可自行以玩家身份重新进房 */
+  const handleExitGuide = () => {
+    socket.emit("leaveGuideSeat");
+    clearGuideSession();
+    setIsGuideView(false);
+    setGame(null);
+    setMyPlayerId("");
+  };
+
+  const handleSuspendToLobby = () => {    markGameSessionSuspended(true);
     socket.emit("suspendToLobby", { pauseIfActive: true });
     setGame(null);
     setMyPlayerId("");
@@ -580,6 +642,11 @@ function App() {
             playerName={deviceClaimWait.playerName}
             onCancel={() => setDeviceClaimWait(null)}
           />
+        </>
+      ) : game && isGuideView ? (
+        <>
+          {notifyToast}
+          <GuideView game={game} onExit={handleExitGuide} />
         </>
       ) : game && me ? (
         <>

@@ -7,7 +7,7 @@ import { hasLotteryDrawInFlight } from "../logic/lotteryDraw.js";
 
 export function playersRequiringAction(game: GameState): Player[] {
   return game.players.filter(
-    (p) => p.connected && (AI_BOT_ENABLED || !isAiPlayer(p))
+    (p) => p.connected && !p.seatFrozen && (AI_BOT_ENABLED || !isAiPlayer(p))
   );
 }
 

@@ -77,6 +77,22 @@ import {
   detectCrisisSignals,
 } from "../ai/aiSafety.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
+import {
+  GUIDE_MAX_NAME_LENGTH,
+  isGuideSocket,
+  issueGuideToken,
+  markGuideOffline,
+  releaseGuideSeat,
+  takeGuideSeat,
+} from "../state/guideSeat.js";
+import { controllerOfSocket } from "../state/roomControl.js";
+import {
+  activeDropoutVotes,
+  castDropoutVote,
+  resolveDropoutVote,
+  restorePlayerSeat,
+  sweepDropoutVotes,
+} from "../state/dropoutVote.js";
 import { STARTING_WEALTH } from "../config/startingWealth.js";
 import { TUTORIAL_MAX_STEP } from "../config/tutorial.js";
 import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesVersions, customPersonaImagesVersions, customTagImagesVersions } from "../state/store.js";
@@ -724,7 +740,7 @@ function detachKickedPlayerSocket(io: Server, roomId: string, socketId: string |
   kickedSocket.leave(roomId);
   delete kickedSocket.data.gameRoomId;
   delete kickedSocket.data.playerId;
-  kickedSocket.emit("playerKicked", { message: "你已被主持人移出房间" });
+  kickedSocket.emit("playerKicked", { message: "你已被移出房间" });
   emitOfficialMessagesToSocket(kickedSocket);
 }
 
@@ -1009,6 +1025,32 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       }
       const rejoining = !player.connected;
       bindPlayerSocket(io, game, player, socket, { rejoining });
+      player.offlineSince = undefined;
+      if (rejoining) {
+        const restore = restorePlayerSeat(game, player);
+        if (
+          restore.hadAiTakeover &&
+          ["INVESTMENT", "AUCTION", "BUFF_USAGE"].includes(game.phase)
+        ) {
+          player.ready = false;
+          game.readyPlayers.delete(player.id);
+        }
+        if (restore.hadAiTakeover || restore.hadFrozen) {
+          game.logs.push(`↩️ ${player.name} 回来了，座位交还本人`);
+          appendSessionEvent(
+            game,
+            "presence",
+            presencePayload(game, "seat_restored", player.id),
+            player.id
+          );
+          socket.emit("playerNotify", {
+            type: "system_host",
+            message: restore.hadAiTakeover
+              ? `🔁 你离开期间 AI 替你打了 ${restore.rounds} 轮，座位已交还给你`
+              : "🔁 你回来了，座位已解冻；下一轮起精力恢复正常",
+          });
+        }
+      }
       appendSessionEvent(
         game,
         "presence",
@@ -1096,6 +1138,185 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       void handleAIPhase(game, io);
     }
   });
+
+  /**
+   * 讲解席（D2）：等待房里自选，一局只能一个，坐下就不参赛。
+   * 断线重连用同一昵称 + 本机票据自动接回；开局后不再接受新讲解员。
+   */
+  socket.on(
+    "takeGuideSeat",
+    (
+      payload: {
+        roomId?: unknown;
+        name?: unknown;
+        reconnectToken?: unknown;
+        guideId?: unknown;
+      } = {},
+      ack?: (res: Record<string, unknown>) => void
+    ) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      if (rejectStaleClient(socket)) {
+        return reply({ ok: false, error: CLIENT_UPDATE_MESSAGE });
+      }
+      if (!allow(`guide-seat:${socket.id}`, 10, 60_000)) {
+        return reply({ ok: false, error: "操作过于频繁，请稍后再试" });
+      }
+      const roomId = String(payload?.roomId ?? "").trim().slice(0, MAX_ROOM_ID_LENGTH);
+      const name = String(payload?.name ?? "").trim().slice(0, GUIDE_MAX_NAME_LENGTH);
+      if (!roomId || !name) return reply({ ok: false, error: "请填写房间号和讲解员昵称" });
+      if (isRecentlyDissolved(roomId)) {
+        return reply({ ok: false, error: "房间不存在或已解散" });
+      }
+
+      let game = rooms[roomId];
+      if (!game) {
+        if (Object.keys(rooms).length >= MAX_ROOMS) {
+          return reply({ ok: false, error: "服务器房间已满，请稍后再试" });
+        }
+        const gate = canCreateRoom(rooms, clientIp(socket));
+        if (!gate.ok) return reply({ ok: false, error: gate.message });
+        rooms[roomId] = createInitialGame(roomId, []);
+        rooms[roomId].createdByIp = clientIp(socket);
+        game = rooms[roomId];
+      }
+      if (game.phase !== "ROOM_WAITING" && !game.guide) {
+        return reply({ ok: false, error: "本局已开始，讲解席不能再加入" });
+      }
+
+      const result = takeGuideSeat(game, {
+        name,
+        socketId: socket.id,
+        reconnectToken: typeof payload?.reconnectToken === "string" ? payload.reconnectToken : undefined,
+        guideId: typeof payload?.guideId === "string" ? payload.guideId : undefined,
+      });
+      if (!result.ok) return reply({ ok: false, error: result.message });
+
+      // 一人一席：确认坐上后再离开原来的玩家座位 / 房间
+      const detached = detachClaimedPlayer(socket);
+      if (detached) broadcastUpdate(io, detached);
+      const prevGuideRoom = getGuideRoomId(socket);
+      if (prevGuideRoom && prevGuideRoom !== roomId) {
+        const prev = rooms[prevGuideRoom];
+        if (prev && markGuideOffline(prev, socket.id)) broadcastUpdate(io, prev);
+      }
+      leaveAllGameRooms(socket);
+
+      socket.join(roomId);
+      socket.data.guideRoomId = roomId;
+      game.lastActivityAt = Date.now();
+      game.logs.push(
+        result.reconnected
+          ? `🎙 讲解员「${name}」已回到讲解席`
+          : `🎙 ${name} 坐上讲解席（本局不参赛）`
+      );
+      appendSessionEvent(game, "presence", {
+        action: result.reconnected ? "guide_rejoin" : "guide_join",
+        playerId: result.guide.id,
+        phase: game.phase,
+        globalRound: game.globalRound,
+      });
+      socket.emit("guideJoined", {
+        roomId,
+        guideId: result.guide.id,
+        name: result.guide.name,
+        reconnectToken: result.guide.reconnectToken,
+      });
+      broadcastUpdate(io, game);
+      broadcastRoomList(io);
+      return reply({ ok: true, roomId, guideId: result.guide.id, name: result.guide.name });
+    }
+  );
+
+  /** 开局前起身回玩家座位 */
+  socket.on("leaveGuideSeat", () => {
+    if (rejectStaleClient(socket)) return;
+    const roomId = getGuideRoomId(socket);
+    if (!roomId) return;
+    const game = rooms[roomId];
+    if (!game) return;
+    if (game.phase !== "ROOM_WAITING") {
+      socket.emit("error", "对局已开始，讲解员不能离开讲解席");
+      return;
+    }
+    if (!releaseGuideSeat(game, socket.id)) return;
+    delete socket.data.guideRoomId;
+    socket.leave(roomId);
+    game.logs.push("🎙 讲解员离开了讲解席");
+    socket.emit("guideLeft");
+    broadcastUpdate(io, game);
+    broadcastRoomList(io);
+  });
+
+  /** 同步教程（D4）：只有讲解员能开始与翻页，玩家跟随同一页 */
+  socket.on("guideStartTutorial", () => {
+    const game = guideRoomForSocket(socket);
+    if (!game) return;
+    if (game.phase !== "ERA_INTRO" && game.phase !== "ROOM_WAITING") return;
+    game.tutorialEntryPhase = game.phase;
+    game.phase = "TUTORIAL";
+    game.tutorialStep = 0;
+    game.logs.push("🎓 讲解员开启了新手教程，全员同步");
+    broadcastUpdate(io, game);
+  });
+
+  socket.on("guideTutorialNext", () => {
+    const game = guideRoomForSocket(socket);
+    if (!game || game.phase !== "TUTORIAL") return;
+    const next = Math.min((game.tutorialStep || 0) + 1, TUTORIAL_MAX_STEP);
+    if (next === game.tutorialStep) return;
+    game.tutorialStep = next;
+    game.logs.push(`🎓 教程进度：第 ${next + 1} 页`);
+    broadcastUpdate(io, game);
+  });
+
+  socket.on("guideTutorialPrev", () => {
+    const game = guideRoomForSocket(socket);
+    if (!game || game.phase !== "TUTORIAL") return;
+    const prev = Math.max(0, (game.tutorialStep || 0) - 1);
+    if (prev === game.tutorialStep) return;
+    game.tutorialStep = prev;
+    game.logs.push(`🎓 教程进度：第 ${prev + 1} 页`);
+    broadcastUpdate(io, game);
+  });
+
+  socket.on("guideTutorialEnd", () => {
+    const game = guideRoomForSocket(socket);
+    if (!game || game.phase !== "TUTORIAL") return;
+    finishTutorialExit(game);
+    game.logs.push("🎓 讲解员结束了新手教程");
+    broadcastUpdate(io, game);
+  });
+
+  /** 掉线处理投票（G4）：本人 / AI / 讲解员不投票 */
+  socket.on(
+    "dropoutVoteCast",
+    (
+      { voteId, choice } = {} as { voteId?: unknown; choice?: unknown },
+      ack?: (res: { ok: boolean; error?: string }) => void
+    ) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return reply({ ok: false, error: "当前房间不存在" });
+      const me = game.players.find((p) => p.socketId === socket.id);
+      if (!me) return reply({ ok: false, error: "只有本房在线真人可以参与决定" });
+      const cleanId = String(voteId ?? "");
+      const cleanChoice = choice === "ai" || choice === "rebalance" || choice === "wait" ? choice : null;
+      if (!cleanId || !cleanChoice) return reply({ ok: false, error: "参数无效" });
+      if (!allow(`dropout-vote:${socket.id}`, 20, 60_000)) {
+        return reply({ ok: false, error: "操作过于频繁，请稍后再试" });
+      }
+      const res = castDropoutVote(game, cleanId, me.id, cleanChoice);
+      if (!res.ok) return reply({ ok: false, error: res.message });
+      if (res.resolved) {
+        const done = resolveDropoutVote(game, res.vote, cleanChoice, Date.now(), me.name);
+        if (done) announceDropoutResult(io, game, done.vote);
+        syncAfterDropoutResolution(io, game);
+      }
+      broadcastUpdate(io, game);
+      return reply({ ok: true });
+    }
+  );
 
   /** 首页/对局大厅查询本机缓存的对局是否仍可继续（含是否处于暂停状态） */
   socket.on(
@@ -1818,15 +2039,15 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     }
   );
 
-  /** 玩家主动暂停对局（单人或房主；房主掉线时在场真人也可操作） */
+  /** 玩家主动暂停对局（房主 / 讲解员；房主掉线时在场真人也可操作） */
   socket.on("playerPauseGame", () => {
     if (rejectStaleClient(socket)) return;
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const player = game.players.find((p) => p.socketId === socket.id);
-    if (!player) return;
-    const result = pauseGameByPlayer(game, player);
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
+    const result = pauseGameByPlayer(game, actor);
     if (!result.ok) {
       socket.emit("error", result.message);
       return;
@@ -1840,13 +2061,16 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         globalRound: game.globalRound,
         currentEra: game.currentEra,
         roundInEra: game.roundInEra,
+        byGuide: actor.isGuide,
       },
-      player.id
+      actor.id
     );
     broadcastUpdate(io, game);
     io.to(game.roomId).emit("playerNotify", {
       type: "system_host",
-      message: `⏸ ${player.name} 暂停了对局`,
+      message: actor.isGuide
+        ? `⏸ 讲解员 ${actor.name} 暂停了游戏`
+        : `⏸ ${actor.name} 暂停了对局`,
     });
   });
 
@@ -1856,9 +2080,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const player = game.players.find((p) => p.socketId === socket.id);
-    if (!player) return;
-    const result = resumeGameByPlayer(game, player);
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
+    const result = resumeGameByPlayer(game, actor);
     if (!result.ok) {
       socket.emit("error", result.message);
       return;
@@ -1873,14 +2097,17 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         globalRound: game.globalRound,
         currentEra: game.currentEra,
         roundInEra: game.roundInEra,
+        byGuide: actor.isGuide,
       },
-      player.id
+      actor.id
     );
     tryAdvancePhase(game);
     broadcastUpdate(io, game);
     io.to(game.roomId).emit("playerNotify", {
       type: "system_host",
-      message: `▶️ ${player.name} 恢复了对局`,
+      message: actor.isGuide
+        ? `▶️ 讲解员 ${actor.name} 继续了游戏`
+        : `▶️ ${actor.name} 恢复了对局`,
     });
     if (AI_BOT_ENABLED) {
       void handleAIPhase(game, io);
@@ -1897,23 +2124,20 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
 
   // === 自助开局（产品版：不需要主持人） ===
   // 房主在等待房选目标人数、AI 人数/难度并直接开局；管理端仍可覆盖。
-  socket.on("playerUpdateRoom", ({ aiSeats, targetSeats, aiDifficulty, fillAi, ownerOnlyInvite } = {} as {
+  socket.on("playerUpdateRoom", ({ aiSeats, targetSeats, aiDifficulty, fillAi, ownerOnlyInvite, dropoutPolicy } = {} as {
     aiSeats?: number;
     targetSeats?: number;
     aiDifficulty?: string;
     fillAi?: boolean;
     ownerOnlyInvite?: boolean;
+    dropoutPolicy?: string;
   }) => {
     if (rejectStaleClient(socket)) return;
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const me = game.players.find((p) => p.socketId === socket.id);
-    if (!me) return;
-    if (game.roomOwnerId !== me.id) {
-      socket.emit("error", "只有房主可以设置对局");
-      return;
-    }
+    const controller = controllerOfSocket(game, socket.id);
+    if (!controller) return;
     if (game.phase !== "ROOM_WAITING") {
       socket.emit("error", "对局已经开始，不能再改设置");
       return;
@@ -1948,6 +2172,16 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (typeof ownerOnlyInvite === "boolean") {
       game.ownerOnlyInvite = ownerOnlyInvite;
     }
+    if (dropoutPolicy === "vote" || dropoutPolicy === "host") {
+      if (game.dropoutPolicy !== dropoutPolicy) {
+        game.dropoutPolicy = dropoutPolicy;
+        game.logs.push(
+          dropoutPolicy === "host"
+            ? "🗳 掉线处理改为「房主决定」（开局后锁定）"
+            : "🗳 掉线处理改为「大家投票」（开局后锁定）"
+        );
+      }
+    }
     const synced = syncAiSeatsToRoom(game);
     if (!synced.ok) socket.emit("error", synced.message ?? "AI 补位失败");
     armAutoHostStart(game);
@@ -1956,11 +2190,11 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     broadcastRoomList(io);
   });
 
-  /** 房主在等待房给某位 AI 随机换名或自定义名字 */
+  /** 本房任意真人（含讲解员）在等待房给某位 AI 随机换名或自定义名字 */
   socket.on(
     "playerRenameAi",
     (
-      payload: { playerId?: unknown; mode?: unknown; name?: unknown } = {},
+      payload: { playerId?: unknown; mode?: unknown; name?: unknown; expectedRevision?: unknown } = {},
       ack?: (res: { ok: boolean; playerId?: string; name?: string; error?: string }) => void
     ) => {
       const replyErr = (error: string) => {
@@ -1981,13 +2215,13 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         replyErr("当前房间不存在");
         return;
       }
-      const me = game.players.find((p) => p.socketId === socket.id);
-      if (!me) {
+      const actor = controllerOfSocket(game, socket.id);
+      if (!actor) {
         replyErr("未找到玩家座位");
         return;
       }
-      if (game.roomOwnerId !== me.id) {
-        replyErr("只有房主可以修改 AI 名字");
+      if (game.phase !== "ROOM_WAITING") {
+        replyErr("对局已开始，不能再改 AI 名字");
         return;
       }
       const playerId = typeof payload?.playerId === "string" ? payload.playerId.trim() : "";
@@ -1995,6 +2229,18 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (!playerId || !mode) {
         replyErr("参数无效，请重试");
         return;
+      }
+      const lockError = aiEditLockBlocker(game, playerId, actor.id);
+      if (lockError) {
+        replyErr(lockError);
+        return;
+      }
+      if (payload?.expectedRevision != null) {
+        const expected = Number(payload.expectedRevision);
+        if (Number.isFinite(expected) && expected !== (game.aiRosterRevision ?? 0)) {
+          replyErr("刚被其他人改过了，请看一下最新的名字再改");
+          return;
+        }
       }
       const res = renameAiPlayer(game, playerId, {
         mode,
@@ -2004,12 +2250,128 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         replyErr(res.error);
         return;
       }
+      game.aiRosterRevision = (game.aiRosterRevision ?? 0) + 1;
+      releaseAiEditLock(game, res.player.id);
       game.lastActivityAt = Date.now();
+      game.logs.push(`🔧 ${actor.name} 把 AI 改名为「${res.newName}」`);
       broadcastUpdate(io, game);
       broadcastRoomList(io);
       if (typeof ack === "function") {
         ack({ ok: true, playerId: res.player.id, name: res.newName });
       }
+    }
+  );
+
+  /** 点开某个 AI 的改名框时先占 30 秒编辑锁，别人看到「xxx 正在修改」 */
+  socket.on(
+    "acquireAiEditLock",
+    (
+      { playerId } = {} as { playerId?: unknown },
+      ack?: (res: { ok: boolean; error?: string; until?: number }) => void
+    ) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return reply({ ok: false, error: "当前房间不存在" });
+      const actor = controllerOfSocket(game, socket.id);
+      if (!actor) return reply({ ok: false, error: "未找到玩家座位" });
+      if (game.phase !== "ROOM_WAITING") {
+        return reply({ ok: false, error: "对局已开始，不能再改 AI" });
+      }
+      const cleanId = String(playerId ?? "");
+      const target = game.players.find((p) => p.id === cleanId && isAiPlayer(p));
+      if (!target) return reply({ ok: false, error: "找不到该 AI 玩家" });
+      const blocker = aiEditLockBlocker(game, cleanId, actor.id);
+      if (blocker) return reply({ ok: false, error: blocker });
+      if (!game.aiEditLocks) game.aiEditLocks = {};
+      const until = Date.now() + AI_EDIT_LOCK_MS;
+      game.aiEditLocks[cleanId] = { holderId: actor.id, holderName: actor.name, until };
+      broadcastUpdate(io, game);
+      return reply({ ok: true, until });
+    }
+  );
+
+  socket.on("releaseAiEditLock", ({ playerId } = {} as { playerId?: unknown }) => {
+    const roomId = getRoomId(socket);
+    const game = roomId ? rooms[roomId] : undefined;
+    if (!game) return;
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
+    const cleanId = String(playerId ?? "");
+    if (game.aiEditLocks?.[cleanId]?.holderId === actor.id) {
+      delete game.aiEditLocks[cleanId];
+      broadcastUpdate(io, game);
+    }
+  });
+
+  /**
+   * 踢人（D3）：等待房直接移出；局中改成 AI 接管，座位与财富不丢。
+   */
+  socket.on(
+    "playerKickPlayer",
+    (
+      { targetPlayerId } = {} as { targetPlayerId?: unknown },
+      ack?: (res: { ok: boolean; error?: string }) => void
+    ) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      if (rejectStaleClient(socket)) return reply({ ok: false, error: CLIENT_UPDATE_MESSAGE });
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return reply({ ok: false, error: "当前房间不存在" });
+      const actor = controllerOfSocket(game, socket.id);
+      if (!actor) return reply({ ok: false, error: "只有房主或讲解员可以踢人" });
+      const cleanId = String(targetPlayerId ?? "");
+      const target = game.players.find((p) => p.id === cleanId);
+      if (!target) return reply({ ok: false, error: "找不到该玩家" });
+      if (!actor.isGuide && target.id === actor.id) {
+        return reply({ ok: false, error: "不能踢自己" });
+      }
+      if (!allow(`kick-player:${socket.id}`, 10, 60_000)) {
+        return reply({ ok: false, error: "操作过于频繁，请稍后再试" });
+      }
+
+      if (game.phase === "ROOM_WAITING") {
+        const idx = game.players.findIndex((p) => p.id === target.id);
+        if (idx < 0) return reply({ ok: false, error: "找不到该玩家" });
+        game.players.splice(idx, 1);
+        game.readyPlayers.delete(target.id);
+        ensureRoomOwner(game);
+        syncChatGroupsOnRosterChange(game);
+        syncEnergyAfterRosterChange(game);
+        appendSessionEvent(
+          game,
+          "presence",
+          presencePayload(game, "kick", target.id),
+          target.id
+        );
+        game.logs.push(`🚪 ${actor.name} 把 ${target.name} 移出了房间`);
+        detachKickedPlayerSocket(io, game.roomId, target.socketId);
+        broadcastUpdate(io, game);
+        broadcastRoomList(io);
+        broadcastOnlinePlayers(io);
+        return reply({ ok: true });
+      }
+
+      // 局中：座位保留，改成 AI 接管
+      const kickedSocketId = target.socketId;
+      target.connected = false;
+      target.ready = false;
+      target.socketId = undefined;
+      target.offlineSince = Date.now();
+      target.aiTakeover = true;
+      target.aiTakeoverStartedAt = Date.now();
+      target.aiTakeoverRounds = target.aiTakeoverRounds ?? 0;
+      game.readyPlayers.delete(target.id);
+      appendSessionEvent(
+        game,
+        "presence",
+        presencePayload(game, "kick_ai_takeover", target.id),
+        target.id
+      );
+      game.logs.push(`🚪 ${actor.name} 把 ${target.name} 移出对局，座位由 AI 接管`);
+      detachKickedPlayerSocket(io, game.roomId, kickedSocketId);
+      syncAfterDropoutResolution(io, game);
+      return reply({ ok: true });
     }
   );
 
@@ -2195,12 +2557,8 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const me = game.players.find((p) => p.socketId === socket.id);
-    if (!me) return;
-    if (game.roomOwnerId !== me.id) {
-      socket.emit("error", "只有房主可以开始对局");
-      return;
-    }
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
     if (game.phase !== "ROOM_WAITING") {
       socket.emit("error", "对局已经开始了");
       return;
@@ -2264,22 +2622,34 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
   socket.on(
     "playerFixAiModel",
     async (
-      { playerId, model } = {} as { playerId?: string; model?: string },
+      { playerId, model, expectedRevision } = {} as {
+        playerId?: string;
+        model?: string;
+        expectedRevision?: number;
+      },
       ack?: (res: unknown) => void
     ) => {
       const reply = typeof ack === "function" ? ack : () => {};
       const roomId = getRoomId(socket);
       const game = roomId ? rooms[roomId] : undefined;
       if (!game) return reply({ ok: false, error: "当前房间不存在或已关闭" });
-      const me = game.players.find((p) => p.socketId === socket.id);
-      if (!me || game.roomOwnerId !== me.id) {
-        return reply({ ok: false, error: "只有房主可以更换 AI 模型" });
+      const actor = controllerOfSocket(game, socket.id);
+      if (!actor) {
+        return reply({ ok: false, error: "只有本房玩家可以更换 AI 模型" });
       }
       if (game.phase !== "ROOM_WAITING") {
         return reply({ ok: false, error: "对局已开始，不能更换 AI 模型" });
       }
       if (!allow(`ai-fix:${socket.id}`, 10, 60_000)) {
         return reply({ ok: false, error: "操作过于频繁，请稍后再试" });
+      }
+      const lockError = aiEditLockBlocker(game, String(playerId ?? ""), actor.id);
+      if (lockError) return reply({ ok: false, error: lockError });
+      if (expectedRevision != null) {
+        const expected = Number(expectedRevision);
+        if (Number.isFinite(expected) && expected !== (game.aiRosterRevision ?? 0)) {
+          return reply({ ok: false, error: "刚被其他人改过了，请看一下最新配置再换" });
+        }
       }
       const target = game.players.find((p) => p.id === String(playerId ?? "") && isAiPlayer(p));
       if (!target) return reply({ ok: false, error: "找不到该 AI 玩家" });
@@ -2307,7 +2677,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       }
       const res = setAiPlayerModel(game, target.id, cleanModel);
       if (!res.ok) return reply({ ok: false, error: res.error });
-      game.logs.push(`🔧 房主把 AI「${target.name}」的模型换成 ${cleanModel}`);
+      game.aiRosterRevision = (game.aiRosterRevision ?? 0) + 1;
+      releaseAiEditLock(game, target.id);
+      game.logs.push(`🔧 ${actor.name} 把 AI「${target.name}」的模型换成 ${cleanModel}`);
       broadcastUpdate(io, game);
 
       const preflight = await verifyAiAgents(game, { force: true });
@@ -2376,27 +2748,22 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     }
   });
 
-  /** 终局后再开一局：房主把房间重置回等待房，其他人自动跟随 */
+  /** 终局后再开一局：房主或讲解员把房间重置回等待房，其他人自动跟随 */
   socket.on("playerRematch", () => {
     if (rejectStaleClient(socket)) return;
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const me = game.players.find((p) => p.socketId === socket.id);
-    if (!me) return;
-    const owner = game.players.find((p) => p.id === game.roomOwnerId);
-    // 房主不在线时，任何在线真人都可以重开一局，避免房间被离线房主锁死
-    if (owner && owner.id !== me.id && owner.connected) {
-      socket.emit("error", "只有房主可以再开一局");
-      return;
-    }
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
     if (game.phase !== "GAME_OVER" && game.phase !== "COMMUNITY_NAMING") {
       socket.emit("error", "本局还没结束");
       return;
     }
     resetGameSession(game);
     resetAutoHostState(game.roomId);
-    game.roomOwnerId = me.id;
+    // 讲解员重开时房主不变；房主重开时房主仍是自己
+    if (!actor.isGuide) game.roomOwnerId = actor.id;
     armAutoHostStart(game);
     syncRecruitAfterRoomChange(io, game);
     broadcastUpdate(io, game);
@@ -2413,13 +2780,8 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     const roomId = getRoomId(socket);
     const game = roomId ? rooms[roomId] : undefined;
     if (!game) return;
-    const me = game.players.find((p) => p.socketId === socket.id);
-    if (!me) return;
-    const owner = game.players.find((p) => p.id === game.roomOwnerId);
-    if (owner && owner.id !== me.id && owner.connected) {
-      socket.emit("error", "只有房主可以跳过卡住的 AI");
-      return;
-    }
+    const actor = controllerOfSocket(game, socket.id);
+    if (!actor) return;
     let forced = 0;
     for (const p of game.players) {
       if (!isAiPlayer(p) || p.ready) continue;
@@ -2427,7 +2789,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (togglePlayerReady(game, p.id)) forced += 1;
     }
     if (forced > 0) {
-      game.logs.push(`👑 房主让 ${forced} 名 AI 直接过掉本轮（模型响应超时）`);
+      game.logs.push(`👑 ${actor.name} 让 ${forced} 名 AI 直接过掉本轮（模型响应超时）`);
       appendSessionEvent(game, "ai_action", {
         kind: "owner_skip_ai",
         phase: game.phase,
@@ -4719,6 +5081,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       const player = game.players.find((p) => p.socketId === socket.id);
       if (player) {
         player.connected = false;
+        player.offlineSince = Date.now();
         syncEnergyAfterRosterChange(game);
         appendSessionEvent(
           game,
@@ -4734,12 +5097,31 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       broadcastOnlinePlayers(io);
       return;
     }
+    // 讲解员断线：保留讲解席等重连，不算离线真人，不触发掉线处理
+    const guideRoomId = getGuideRoomId(socket);
+    if (guideRoomId && rooms[guideRoomId]) {
+      const game = rooms[guideRoomId];
+      if (markGuideOffline(game, socket.id)) {
+        appendSessionEvent(game, "presence", {
+          action: "guide_disconnect",
+          playerId: game.guide?.id ?? "",
+          phase: game.phase,
+          globalRound: game.globalRound,
+        });
+        delete socket.data.guideRoomId;
+        broadcastUpdate(io, game);
+        broadcastRoomList(io);
+      }
+      return;
+    }
     let touchedRoom = false;
     for (const game of Object.values(rooms)) {
       const player = game.players.find((p) => p.socketId === socket.id);
       if (player) {
         touchedRoom = true;
         player.connected = false;
+        player.offlineSince = Date.now();
+        player.offlineSince = Date.now();
         syncEnergyAfterRosterChange(game);
         appendSessionEvent(
           game,
@@ -4762,5 +5144,100 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
 function getRoomId(socket: Socket): string | undefined {
   const bound = socket.data.gameRoomId;
   if (typeof bound === "string" && bound) return bound;
+  // 讲解员不在 players 里，房间号单独存，但控场事件与玩家共用同一套处理
+  const guideBound = socket.data.guideRoomId;
+  if (typeof guideBound === "string" && guideBound) return guideBound;
   return undefined;
+}
+
+const AI_EDIT_LOCK_MS = 30_000;
+
+/** 某个 AI 是否被别人锁住（D3：点开改名框后 30 秒内只有持有人能提交） */
+function aiEditLockBlocker(
+  game: GameState,
+  playerId: string,
+  actorId: string
+): string | null {
+  const lock = game.aiEditLocks?.[playerId];
+  if (!lock) return null;
+  if (lock.until <= Date.now()) {
+    delete game.aiEditLocks![playerId];
+    return null;
+  }
+  if (lock.holderId === actorId) return null;
+  return `${lock.holderName} 正在修改，请稍等`;
+}
+
+function releaseAiEditLock(game: GameState, playerId: string): void {
+  if (game.aiEditLocks) delete game.aiEditLocks[playerId];
+}
+
+/** 讲解员房间号（讲解员不在 players 里，单独存） */
+function getGuideRoomId(socket: Socket): string | undefined {
+  const bound = socket.data.guideRoomId;
+  if (typeof bound === "string" && bound) return bound;
+  return undefined;
+}
+
+/** 当前连接确实是本房讲解员时才返回房间 */
+function guideRoomForSocket(socket: Socket): GameState | undefined {
+  const roomId = getGuideRoomId(socket);
+  if (!roomId) return undefined;
+  const game = rooms[roomId];
+  if (!game) return undefined;
+  if (!isGuideSocket(game, socket.id)) return undefined;
+  return game;
+}
+
+/** 掉线处理结果写进公开动态、会话流水与玩家提示 */
+function announceDropoutResult(
+  io: Server,
+  game: GameState,
+  vote: NonNullable<GameState["dropoutVotes"]>[number]
+): void {
+  const label =
+    vote.result === "rebalance"
+      ? "精力重新分配"
+      : vote.result === "wait"
+        ? "再等等"
+        : "AI 接管";
+  const text = `🗳 ${vote.targetName} 的座位：${label}${vote.mode === "host" ? "（房主决定）" : ""}`;
+  game.logs.push(text);
+  appendSessionEvent(game, "presence", {
+    action: "dropout_resolved",
+    targetPlayerId: vote.targetPlayerId,
+    result: vote.result,
+    mode: vote.mode,
+    phase: game.phase,
+    globalRound: game.globalRound,
+  });
+  game.publicFeed = [
+    ...(game.publicFeed ?? []),
+    {
+      id: `feed_${vote.id}`,
+      round: game.globalRound,
+      era: game.currentEra,
+      phase: game.phase,
+      kind: "system" as const,
+      text,
+      timestamp: Date.now(),
+    },
+  ].slice(-80);
+  io.to(game.roomId).emit("playerNotify", { type: "system_host", message: text });
+}
+
+/** 掉线处理生效后：AI 接管要立刻接手当前阶段 */
+function syncAfterDropoutResolution(io: Server, game: GameState): void {
+  broadcastUpdate(io, game);
+  if (AI_BOT_ENABLED) void handleAIPhase(game, io);
+}
+
+/** 定时扫描（index.ts 每 5 秒调用）：到点的卡片出结果，新掉线座位开卡片 */
+export function runDropoutSweep(io: Server, game: GameState): boolean {
+  const { opened, resolved } = sweepDropoutVotes(game);
+  if (opened.length === 0 && resolved.length === 0) return false;
+  for (const vote of resolved) announceDropoutResult(io, game, vote);
+  broadcastUpdate(io, game);
+  if (AI_BOT_ENABLED) void handleAIPhase(game, io);
+  return true;
 }
