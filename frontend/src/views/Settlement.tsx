@@ -15,6 +15,8 @@ import {
   LONG_COMPLETE_CHIP_COLOR,
 } from "../utils/projectHelpTable";
 import { BuffRoundChips } from "../components/BuffRoundChips";
+import { RuleCardModal } from "../components/RuleCardModal";
+import { GAIN_LINE_RULE_CARD, type RuleCardId } from "../config/ruleExplainers";
 import { AutoHostCountdown } from "../components/AutoHostCountdown";
 import { useFixedDockClearance } from "../hooks/useFixedDockClearance";
 import {
@@ -198,7 +200,7 @@ const GlobalCard: React.FC<{
     statusText = longLabel.text;
     statusColor = longLabel.color;
   } else if (burstExploded) {
-    statusText = "💥 投资失败";
+    statusText = "💥 投爆（超上限）";
     statusColor = "#ef4444";
   } else if (shortExactLabel) {
     statusText = shortExactLabel.text;
@@ -321,6 +323,7 @@ const GlobalCard: React.FC<{
 
 export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = false }) => {
   const [selectedTag, setSelectedTag] = useState<TagDetailSelection | null>(null);
+  const [ruleCardId, setRuleCardId] = useState<RuleCardId | null>(null);
   const snapshot = game.lastSettlement;
   const nameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -402,7 +405,7 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
       statusSuffixColor = "#60a5fa";
       rowColor = "#60a5fa";
     } else if (res.isExploded && res.type !== "long") {
-      statusSuffix = " 💥投资失败";
+      statusSuffix = " 💥投爆";
       statusSuffixColor = "#f87171";
       rowColor = "#f87171";
     } else if (res.type === "long" && longState === "abandoned") {
@@ -677,15 +680,37 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                               </div>
                               {lines.length > 0 && (
                                 <div style={{ marginTop: "0.2rem", fontSize: uiRem(0.68), lineHeight: 1.55, color: "var(--color-text-muted)" }}>
-                                  {lines.map((line, i) => (
-                                    <span key={line.label}>
-                                      {i > 0 && " · "}
-                                      <span style={{ color: line.value < 0 ? "#f87171" : undefined }}>
-                                        {line.label} {line.value > 0 ? "+" : ""}
-                                        {line.value}
+                                  {lines.map((line, i) => {
+                                    const cardId = GAIN_LINE_RULE_CARD[line.label];
+                                    return (
+                                      <span key={line.label}>
+                                        {i > 0 && " · "}
+                                        <span style={{ color: line.value < 0 ? "#f87171" : undefined }}>
+                                          {line.label} {line.value > 0 ? "+" : ""}
+                                          {line.value}
+                                        </span>
+                                        {cardId && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setRuleCardId(cardId)}
+                                            aria-label={`${line.label}是怎么算的`}
+                                            title="点开看规则"
+                                            style={{
+                                              marginLeft: "0.2rem",
+                                              padding: "0 0.15rem",
+                                              background: "none",
+                                              border: "none",
+                                              color: "#93c5fd",
+                                              cursor: "pointer",
+                                              fontSize: "inherit",
+                                            }}
+                                          >
+                                            ⓘ
+                                          </button>
+                                        )}
                                       </span>
-                                    </span>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               )}
                             </td>
@@ -706,6 +731,9 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                       })}
                     </tbody>
                   </table>
+                </div>
+                <div style={{ padding: "0.6rem 1.25rem", borderTop: "1px solid rgba(255,255,255,0.04)", fontSize: uiRem(0.72), color: "var(--color-text-muted)" }}>
+                  🔒 本表只显示你自己的数。
                 </div>
                 </>
               ) : (
@@ -870,6 +898,7 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
         </div>
       </div>
       )}
+      <RuleCardModal cardId={ruleCardId} onClose={() => setRuleCardId(null)} />
       <TagDetailModal
         selection={selectedTag}
         tagImages={tagImages}

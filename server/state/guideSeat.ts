@@ -46,7 +46,8 @@ export function takeGuideSeat(
       existing.name === name ||
       (typeof input.guideId === "string" && input.guideId === existing.id);
     const tokenOk = guideTokenMatches(existing.reconnectToken ?? "", input.reconnectToken);
-    if (sameSeat && (tokenOk || !existing.connected)) {
+    // 必须持有本机票据，否则同名的人能趁讲解员掉线抢走讲解席
+    if (sameSeat && tokenOk) {
       existing.name = name;
       existing.socketId = input.socketId;
       existing.connected = true;
@@ -58,11 +59,12 @@ export function takeGuideSeat(
       ok: false,
       message: existing.connected
         ? `讲解席已被「${existing.name}」占用`
-        : `讲解席保留给「${existing.name}」，请用同一昵称和本机浏览器接回`,
+        : `讲解席保留给「${existing.name}」，请用原来的浏览器接回`,
     };
   }
   const guide: GuideSeat = {
-    id: input.guideId?.trim() || `guide_${randomBytes(6).toString("hex")}`,
+    // 讲解员 ID 一律服务端生成，避免客户端伪造成某个玩家的 ID
+    id: `guide_${randomBytes(6).toString("hex")}`,
     name,
     socketId: input.socketId,
     reconnectToken: issueGuideToken(),

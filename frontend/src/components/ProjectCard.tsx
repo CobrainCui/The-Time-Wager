@@ -341,7 +341,7 @@ export const ProjectCard: React.FC<{
           </span>
           <span>·</span>
           <span>
-            已有{" "}
+            全场已结{" "}
             <span style={{ color: tc.text, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
               {project.accumulatedInvested}
             </span>

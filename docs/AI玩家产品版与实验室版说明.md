@@ -26,7 +26,7 @@
   - 管理端可按房间开关 `adminSetAutoHost`，手动操作始终优先。
 - **彩票线上随机**
   - `server/logic/lotteryRandom.ts` 优先 random.org，失败退回 `crypto.randomInt`。
-  - 骰子 1–6 → 奖金 0/30/60/90/120/200；前端 `LotteryConfirmModal` 播放骰子动画。
+  - 骰子 1–20 → 奖金 = 点数 ×10（10–200）；前端 `LotteryConfirmModal` 播放骰子动画。
 - **安全约束（人本 AI 原则，参照 i2iLab DEFINE + EVAL）**
   - 提示词层：`aiPrompt.ts` 的 `SAFETY_SECTION` —— 人设三段式（身份/语气/边界）、红黄绿数据分级、硬红线、危机协议。
   - 运行时层：`aiSafety.ts` 对所有玩家可见的 AI 文本强制过检；模型不遵守提示词也发不出危险内容。

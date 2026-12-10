@@ -1,5 +1,7 @@
 # 等待房「AI 难度说明」文案（待审）
 
+> **2026-12-10 产品方已确认并落地**：难度按钮下只显示当前选中档那一行；弹窗三档加时长并补提醒句（`RoomWaiting.tsx`）。
+
 > 状态：**草稿，未改 `frontend/src/views/RoomWaiting.tsx`**。产品方确认后再替换。
 > 依据：A3 分档时长（`server/ai/aiOrchestrator.ts` 的 `getProductAiWaitPlan`）+ 生产对局耗时数据（`docs/AI模型调用延迟统计报告.md` 第 4.6 节）。
 > 数字来自真实数据：投资中位 7.9–13.8 秒（除已移出阵容的 Kimi/LongCat），出价中位 1.5–5.4 秒。

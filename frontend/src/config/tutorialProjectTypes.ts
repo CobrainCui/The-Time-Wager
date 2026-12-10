@@ -63,7 +63,7 @@ export interface TutorialProjectBoardReminderRow {
 export const TUTORIAL_PROJECT_BOARD_REMINDER_ROWS: TutorialProjectBoardReminderRow[] = [
   { topic: "未完成", detail: "跨时代还在牌上" },
   { topic: "撤场", detail: "累计仍为 0，且连续 2 轮无人投（投过的不因空轮撤）" },
-  { topic: "离场", detail: "完成、投资失败（爆掉）、长期填满：当轮离场" },
+  { topic: "离场", detail: "完成、投爆（超上限）、长期填满：当轮离场" },
   { topic: "换代", detail: "上一时代的风险项目移除" },
   {
     topic: "新项目",
@@ -94,7 +94,7 @@ export const TUTORIAL_PROJECT_RULE_MATRIX: Record<
     },
     era: {
       brief: `满额 +${ERA_BONUS_SHORT}`,
-      detail: `契合主题且${TUTORIAL_ERA_TIE_REF}：恰好满额 +${ERA_BONUS_SHORT}；超额投资失败没有。`,
+      detail: `契合主题且${TUTORIAL_ERA_TIE_REF}：恰好满额 +${ERA_BONUS_SHORT}；投爆没有。`,
     },
   },
   long: {
@@ -120,7 +120,7 @@ export const TUTORIAL_PROJECT_RULE_MATRIX: Record<
   risk: {
     settlement: {
       brief: "当轮",
-      detail: "阶段结束按本轮投入结算；超过上限时当轮投资失败（爆掉）离场，追回历史风险收益。",
+      detail: "阶段结束按本轮投入结算；超过上限时当轮投爆离场，追回历史风险收益。",
     },
     base: {
       brief: "每点精力 20 或 25 财富",
@@ -128,7 +128,7 @@ export const TUTORIAL_PROJECT_RULE_MATRIX: Record<
     },
     rank: {
       brief: "无",
-      detail: "没有排名奖；超过上限投资失败时追回历史收益（财富可以扣成负数）。",
+      detail: "没有排名奖；投爆（超上限）时追回历史收益（财富可以扣成负数）。",
     },
     era: {
       brief: "无",

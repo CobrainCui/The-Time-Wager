@@ -4,6 +4,7 @@ import { createInitialGame, Player } from "./gameState.js";
 import { takeGuideSeat, releaseGuideSeat, markGuideOffline } from "./guideSeat.js";
 import {
   DROPOUT_RETRY_MS,
+  activeDropoutVotes,
   applyDropoutChoice,
   buildDropoutOptions,
   castDropoutVote,
@@ -214,3 +215,31 @@ describe("dropout energy", () => {
     assert.equal(game.players[0].energy, energyForRound(3, game.currentEra));
   });
 });
+
+describe("审查修复", () => {
+  it("讲解员掉线后，同名但没有票据的人不能抢走讲解席", () => {
+    const game = createInitialGame("R9", []);
+    const first = takeGuideSeat(game, { name: "老王", socketId: "s1" });
+    assert.equal(first.ok, true);
+    markGuideOffline(game, "s1");
+    const thief = takeGuideSeat(game, { name: "老王", socketId: "s2" });
+    assert.equal(thief.ok, false);
+    assert.equal(game.guide?.socketId, undefined);
+  });
+
+  it("AI 接管的座位仍要被等待（不能让别人先把阶段推过去）", () => {
+    const { game, p2 } = makeInGameRoom();
+    p2.connected = false;
+    p2.aiTakeover = true;
+    assert.equal(playersRequiringAction(game).includes(p2), true);
+  });
+
+  it("目标座位不存在时，卡片直接作废而不是永远占位", () => {
+    const { game, p2 } = makeInGameRoom();
+    const vote = openDropoutVote(game, p2);
+    game.players = game.players.filter((p) => p.id !== p2.id);
+    assert.equal(resolveDropoutVote(game, vote, "ai"), null);
+    assert.equal(activeDropoutVotes(game).length, 0);
+  });
+});
+

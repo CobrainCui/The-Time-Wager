@@ -12388,3 +12388,9 @@ html {
   border: 1px dashed rgba(255, 200, 90, 0.45);
   background: rgba(255, 200, 90, 0.06);
 }
+.waiting-diff-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}

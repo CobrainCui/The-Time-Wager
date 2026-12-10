@@ -85,7 +85,7 @@ import {
   releaseGuideSeat,
   takeGuideSeat,
 } from "../state/guideSeat.js";
-import { controllerOfSocket } from "../state/roomControl.js";
+import { canControlRoom, controllerOfSocket } from "../state/roomControl.js";
 import {
   activeDropoutVotes,
   castDropoutVote,
@@ -944,6 +944,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         socket.emit("error", "该昵称已被占用，请更换昵称");
         return;
       }
+      if (player.kickedFromSeat) {
+        socket.emit("error", "你已被移出本局，座位由 AI 接管到结束；可等下一局再加入");
+        return;
+      }
       if (player.reconnectToken) {
         if (!reconnectTokenMatches(player.reconnectToken, reconnectToken)) {
           if (!existingGame) {
@@ -1298,7 +1302,8 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       const roomId = getRoomId(socket);
       const game = roomId ? rooms[roomId] : undefined;
       if (!game) return reply({ ok: false, error: "当前房间不存在" });
-      const me = game.players.find((p) => p.socketId === socket.id);
+      // 讲解员不在 players 里，但「房主决定」模式下由房主与讲解员投票
+      const me = controllerOfSocket(game, socket.id);
       if (!me) return reply({ ok: false, error: "只有本房在线真人可以参与决定" });
       const cleanId = String(voteId ?? "");
       const cleanChoice = choice === "ai" || choice === "rebalance" || choice === "wait" ? choice : null;
@@ -2138,6 +2143,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!game) return;
     const controller = controllerOfSocket(game, socket.id);
     if (!controller) return;
+    if (!canControlRoom(controller)) {
+      socket.emit("error", "只有房主或讲解员可以设置对局");
+      return;
+    }
     if (game.phase !== "ROOM_WAITING") {
       socket.emit("error", "对局已经开始，不能再改设置");
       return;
@@ -2319,7 +2328,9 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       const game = roomId ? rooms[roomId] : undefined;
       if (!game) return reply({ ok: false, error: "当前房间不存在" });
       const actor = controllerOfSocket(game, socket.id);
-      if (!actor) return reply({ ok: false, error: "只有房主或讲解员可以踢人" });
+      if (!actor || !canControlRoom(actor)) {
+        return reply({ ok: false, error: "只有房主或讲解员可以踢人" });
+      }
       const cleanId = String(targetPlayerId ?? "");
       const target = game.players.find((p) => p.id === cleanId);
       if (!target) return reply({ ok: false, error: "找不到该玩家" });
@@ -2353,12 +2364,14 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       }
 
       // 局中：座位保留，改成 AI 接管
+      if (isAiPlayer(target)) return reply({ ok: false, error: "AI 座位不能这样移出" });
       const kickedSocketId = target.socketId;
       target.connected = false;
       target.ready = false;
       target.socketId = undefined;
       target.offlineSince = Date.now();
       target.aiTakeover = true;
+      target.kickedFromSeat = true;
       target.aiTakeoverStartedAt = Date.now();
       target.aiTakeoverRounds = target.aiTakeoverRounds ?? 0;
       game.readyPlayers.delete(target.id);
@@ -2559,6 +2572,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!game) return;
     const actor = controllerOfSocket(game, socket.id);
     if (!actor) return;
+    if (!canControlRoom(actor)) {
+      socket.emit("error", "只有房主或讲解员可以开始对局");
+      return;
+    }
     if (game.phase !== "ROOM_WAITING") {
       socket.emit("error", "对局已经开始了");
       return;
@@ -2756,6 +2773,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!game) return;
     const actor = controllerOfSocket(game, socket.id);
     if (!actor) return;
+    if (!canControlRoom(actor)) {
+      socket.emit("error", "只有房主或讲解员可以再开一局");
+      return;
+    }
     if (game.phase !== "GAME_OVER" && game.phase !== "COMMUNITY_NAMING") {
       socket.emit("error", "本局还没结束");
       return;
@@ -2782,6 +2803,10 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!game) return;
     const actor = controllerOfSocket(game, socket.id);
     if (!actor) return;
+    if (!canControlRoom(actor)) {
+      socket.emit("error", "只有房主或讲解员可以跳过卡住的 AI");
+      return;
+    }
     let forced = 0;
     for (const p of game.players) {
       if (!isAiPlayer(p) || p.ready) continue;
@@ -5120,7 +5145,6 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       if (player) {
         touchedRoom = true;
         player.connected = false;
-        player.offlineSince = Date.now();
         player.offlineSince = Date.now();
         syncEnergyAfterRosterChange(game);
         appendSessionEvent(

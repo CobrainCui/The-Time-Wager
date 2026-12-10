@@ -50,7 +50,7 @@ export function buildDropoutOptions(
 
 function humanVoter(game: GameState, playerId: string): Player | undefined {
   const p = game.players.find((x) => x.id === playerId);
-  if (!p || isAiPlayer(p) || !p.connected) return undefined;
+  if (!p || isAiPlayer(p) || !p.connected || p.seatFrozen) return undefined;
   return p;
 }
 
@@ -66,20 +66,22 @@ export function openDropoutVote(
 ): DropoutVote {
   const now = options?.now ?? Date.now();
   const reason = options?.reason ?? "offline";
+  const choices = buildDropoutOptions(game, target.id, reason);
+  const voteVoters = onlineHumans(game)
+    .map((p) => p.id)
+    .filter((id) => id !== target.id);
+  const hostVoters = [
+    game.roomOwnerId && humanVoter(game, game.roomOwnerId)?.id,
+    game.guide?.connected ? game.guide.id : undefined,
+  ].filter((id): id is string => Boolean(id) && id !== target.id);
+  // 房主模式下房主与讲解员都不在场时，退回大家投票，避免卡片无人可投
   const mode: DropoutVote["mode"] =
-    (game.dropoutPolicy ?? "vote") === "host" && game.roomOwnerId !== target.id
+    (game.dropoutPolicy ?? "vote") === "host" &&
+    game.roomOwnerId !== target.id &&
+    hostVoters.length > 0
       ? "host"
       : "vote";
-  const choices = buildDropoutOptions(game, target.id, reason);
-  const voterIds =
-    mode === "host"
-      ? [
-          game.roomOwnerId && humanVoter(game, game.roomOwnerId)?.id,
-          game.guide?.connected ? game.guide.id : undefined,
-        ].filter((id): id is string => Boolean(id) && id !== target.id)
-      : onlineHumans(game)
-          .map((p) => p.id)
-          .filter((id) => id !== target.id);
+  const voterIds = mode === "host" ? hostVoters : voteVoters;
   const vote: DropoutVote = {
     id: `dv_${randomBytes(5).toString("hex")}`,
     targetPlayerId: target.id,
@@ -144,6 +146,7 @@ export function castDropoutVote(
 ): { ok: true; vote: DropoutVote; resolved: boolean } | { ok: false; message: string } {
   const vote = activeDropoutVotes(game).find((v) => v.id === voteId);
   if (!vote) return { ok: false, message: "这次处理已经结束" };
+  if (Date.now() >= vote.endsAt) return { ok: false, message: "这次投票已经到时间了" };
   if (!vote.options.includes(choice)) return { ok: false, message: "这个选项本次不可用" };
   if (!vote.eligibleVoterIds.includes(voterId)) {
     return { ok: false, message: "你不需要参与这次决定" };
@@ -166,8 +169,13 @@ export function resolveDropoutVote(
   now = Date.now(),
   resolvedByName?: string
 ): DropoutResolution | null {
+  if (vote.resolvedAt) return null;
   const player = game.players.find((p) => p.id === vote.targetPlayerId);
-  if (!player) return null;
+  if (!player) {
+    // 座位已不在：直接作废，免得卡片永远占着「同一时刻一张」
+    vote.resolvedAt = now;
+    return null;
+  }
   vote.result = choice;
   vote.resolvedAt = now;
   vote.resolvedByName = resolvedByName;
@@ -229,7 +237,7 @@ export function isDropoutPhase(game: GameState): boolean {
 }
 
 /**
- * 每 15 秒扫一次：到点的卡片出结果，连续离线满 3 分钟的座位开卡片。
+ * 定时（每 5 秒）扫一次：到点的卡片出结果，连续离线满 3 分钟的座位开卡片。
  * 返回本次新开与刚结算的卡片，供调用方广播。
  */
 export function sweepDropoutVotes(

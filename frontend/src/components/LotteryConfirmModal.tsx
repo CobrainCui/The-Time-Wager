@@ -6,7 +6,7 @@ import type { LotterySource, LotteryVisibility } from "../types";
 export type LotterySettleRequest = {
   offerId: string;
   amount: number;
-  /** 线上随机骰子点数 1–6；旧档/手动开奖为空 */
+  /** 线上随机骰子点数 1–20（点数 ×10 为奖金）；旧档/手动开奖为空 */
   roll?: number | null;
   source?: LotterySource;
   drawnAt?: number | null;
@@ -30,26 +30,38 @@ const PIPS: Record<number, number[]> = {
   6: [0, 2, 3, 5, 6, 8],
 };
 
+/** 二十面骰：1–20 点，点数 ×10 为奖金 */
+const LOTTERY_ROLL_MAX = 20;
+
 function lotteryCreditedAmount(faceAmount: number, hasGoldBuff: boolean): number {
   if (hasGoldBuff && faceAmount > 0) return Math.floor(faceAmount * 1.5);
   return faceAmount;
 }
 
 const DiceFace: React.FC<{ value: number; rolling?: boolean }> = ({ value, rolling = false }) => {
+  const showPips = value >= 1 && value <= 6;
   const pips = useMemo(() => new Set(PIPS[value] ?? PIPS[1]), [value]);
   return (
     <div
-      className={`lottery-dice${rolling ? " lottery-dice--rolling" : ""}`}
+      className={`lottery-dice${rolling ? " lottery-dice--rolling" : ""}${
+        showPips ? "" : " lottery-dice--numeric"
+      }`}
       aria-label={`骰子 ${value} 点`}
       role="img"
     >
-      {Array.from({ length: 9 }, (_, i) => (
-        <span
-          key={i}
-          className={`lottery-dice__pip${pips.has(i) ? " is-on" : ""}`}
-          aria-hidden
-        />
-      ))}
+      {showPips ? (
+        Array.from({ length: 9 }, (_, i) => (
+          <span
+            key={i}
+            className={`lottery-dice__pip${pips.has(i) ? " is-on" : ""}`}
+            aria-hidden
+          />
+        ))
+      ) : (
+        <span className="lottery-dice__number" aria-hidden>
+          {value}
+        </span>
+      )}
     </div>
   );
 };
@@ -65,7 +77,10 @@ export const LotteryConfirmModal: React.FC<Props> = ({
   const [face, setFace] = useState(1);
 
   const targetRoll =
-    pending && typeof pending.roll === "number" && pending.roll >= 1 && pending.roll <= 6
+    pending &&
+    typeof pending.roll === "number" &&
+    pending.roll >= 1 &&
+    pending.roll <= LOTTERY_ROLL_MAX
       ? pending.roll
       : null;
 
@@ -86,7 +101,7 @@ export const LotteryConfirmModal: React.FC<Props> = ({
     }
     setRolling(true);
     setFace(1);
-    const spin = setInterval(() => setFace((f) => (f % 6) + 1), 95);
+    const spin = setInterval(() => setFace((f) => (f % LOTTERY_ROLL_MAX) + 1), 95);
     const timer = setTimeout(() => {
       clearInterval(spin);
       setFace(targetRoll);

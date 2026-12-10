@@ -251,7 +251,7 @@ function RulesSection({
         <p style={ruleValue}>未超过上限：本轮每投入 1 点精力，回报 {rate} 财富</p>
       </div>
       <div>
-        <div style={ruleLabel}>超过上限，投资失败</div>
+        <div style={ruleLabel}>超过上限，投爆</div>
         <p style={ruleValue}>当轮次该项目无收益，前边轮次该项目获得的收益（若有）一并追回</p>
       </div>
       {boardPersistenceBlock}

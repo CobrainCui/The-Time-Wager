@@ -70,8 +70,8 @@ export const FORCE_BUY_CARD_BULLETS: readonly string[] = [
 export const FORCE_BUY_CARD_DESCRIPTION = formatBuffBullets(FORCE_BUY_CARD_BULLETS);
 
 export const LOTTERY_CARD_BULLETS: readonly string[] = [
-  "打出后由系统线上随机掷 1 颗六面骰",
-  "1 点 0；2 点 30；3 点 60；4 点 90；5 点 120；6 点 200 财富",
+  "打出后由系统线上随机掷 1 颗二十面骰（1–20 点）",
+  "奖金 = 点数 ×10，即 10、20、30 … 200 财富",
   "本卡生效轮次内持有点石成金时，奖金按 **1.5 倍向下取整**",
 ];
 

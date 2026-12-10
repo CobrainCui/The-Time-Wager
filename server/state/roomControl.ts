@@ -13,6 +13,11 @@ export interface RoomController {
   connected: boolean;
 }
 
+/** 房主级控场（开局、改设置、踢人、再来一局）：房主 / 房主离线时的在场真人 / 讲解员 */
+export function canControlRoom(actor: RoomController): boolean {
+  return actor.isGuide || actor.isHost;
+}
+
 export function controllerOfPlayer(
   game: GameState,
   player: Player

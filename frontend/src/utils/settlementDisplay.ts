@@ -66,7 +66,7 @@ export function settlementSnapshotStatusSuffix(
     statusSuffixColor = "#60a5fa";
     rowColor = "#60a5fa";
   } else if (res.isExploded && res.type !== "long") {
-    statusSuffix = " 💥投资失败";
+    statusSuffix = " 💥投爆";
     statusSuffixColor = "#f87171";
     rowColor = "#f87171";
   } else if (longRowLabel) {

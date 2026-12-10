@@ -743,7 +743,7 @@ export const GameOver: React.FC<Props> = ({
                         ● 恰好完成 {projectParticipation.completed.length}
                       </span>
                       <span style={{ color: "#fca5a5" }}>
-                        ● 投资失败 {projectParticipation.exploded.length}
+                        ● 投爆（超上限） {projectParticipation.exploded.length}
                       </span>
                     </div>
                   </div>
@@ -825,7 +825,7 @@ export const GameOver: React.FC<Props> = ({
                           className="gameover-project-col-head"
                           style={{ color: PDF_PROJECT_BAR_COLORS[2] }}
                         >
-                          投资失败
+                          投爆
                         </div>
                         {projectParticipation.exploded.length > 0 ? (
                           <ul className="gameover-project-col-list">

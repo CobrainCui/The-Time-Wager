@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, "..");
 const kbDir = path.join(serverRoot, "gameInstruction");
+const KB_FILE_NAMES = new Set(fs.readdirSync(kbDir).filter((f) => f.endsWith(".md")));
 
 /** 与 ruleAgentTerminology.ts 保持一致：小写开头驼峰 / 下划线标识符 */
 const CODE_LIKE_RE = /\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
@@ -33,8 +34,13 @@ function scan(label, text) {
   const hits = [];
   const lines = text.split(/\r?\n/);
   lines.forEach((line, i) => {
-    const found = line.match(CODE_LIKE_RE) ?? [];
-    for (const token of found) hits.push({ label, line: i + 1, token });
+    for (const m of line.matchAll(CODE_LIKE_RE)) {
+      const token = m[0];
+      // 资料文件名（如 game_skills.md）是规则助手「读文件」指令要用的，不讲给玩家；出口会换成中文资料名
+      const after = line.slice(m.index + token.length);
+      if (KB_FILE_NAMES.has(`${token}.md`) && /^\.md(?![\w.-])/.test(after)) continue;
+      hits.push({ label, line: i + 1, token });
+    }
   });
   return hits;
 }

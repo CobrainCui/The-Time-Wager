@@ -459,6 +459,8 @@ export interface Player {
   aiTakeoverRounds?: number;
   /** 精力重新分配后冻结的座位：照常结算，不再投入、不再领精力 */
   seatFrozen?: boolean;
+  /** 局中被房主/讲解员移出：座位由 AI 接管到本局结束，本人不能再拿回 */
+  kickedFromSeat?: boolean;
   /** 「再等等」后下一次可以再问的时间 */
   dropoutAskAfter?: number;
   // === 6AI 实验室字段 ===

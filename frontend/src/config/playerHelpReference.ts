@@ -200,8 +200,8 @@ export const BUFF_SIDEBAR_BRIEF: Record<string, string[]> = {
   ],
   buff_lighter: [...LIGHTER_CARD_BULLETS],
   buff_lottery: [
-    "打出后掷 1–6 点定奖金",
-    "1 点 0；2 点 30；3 点 60；4 点 90；5 点 120；6 点 200",
+    "打出后掷 1 颗二十面骰（1–20 点）",
+    "奖金 = 点数 ×10，即 10、20、30 … 200 财富",
     "点石成金放大奖金（向下取整）",
   ],
 };

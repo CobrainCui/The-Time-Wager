@@ -15,6 +15,13 @@ import {
   RECRUIT_TAG_GROUPS,
 } from "../components/PublicRecruitBoard";
 
+/** 等待房难度按钮下的说明（产品方 2026-12-10 确认；数字对应 getProductAiWaitPlan 的最坏时长） */
+const AI_DIFFICULTY_HINT = {
+  easy: "休闲：反应快，出价通常几秒，投资通常十几秒，最多约 40 秒",
+  normal: "标准：会算账，出价通常几秒，投资通常十几秒，最多约 1 分钟",
+  hard: "困难：深度推演，投资可能要半分钟以上，最多约 70 秒",
+} as const;
+
 interface Props {
   game: GameState;
   me: Player;
@@ -726,6 +733,7 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                     ?
                   </button>
                 </div>
+                <em>{AI_DIFFICULTY_HINT[difficulty as keyof typeof AI_DIFFICULTY_HINT] ?? AI_DIFFICULTY_HINT.normal}</em>
               </div>
               <div className="waiting-segments" role="group" aria-label="AI 难度">
                 {(["easy", "normal", "hard"] as const).map((d) => (
@@ -1134,17 +1142,18 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
             <ul className="waiting-diff-list">
               <li>
                 <strong>休闲</strong>
-                <p>出牌快、少记仇、不主动阴人，适合新手轻松体验。</p>
+                <p>出牌快、少记仇、不主动阴人，适合新手轻松体验。投资通常十几秒，最多约 40 秒。</p>
               </li>
               <li>
                 <strong>标准（默认）</strong>
-                <p>适度思考、理性算账与合作竞争，常规牌桌手感。</p>
+                <p>适度思考、理性算账与合作竞争，常规牌桌手感。投资通常十几秒，最多约 1 分钟。</p>
               </li>
               <li>
                 <strong>困难</strong>
-                <p>深度推演、记仇更准、擅长做局与抬价压制，思考会稍慢一点。</p>
+                <p>深度推演、记仇更准、擅长做局与抬价压制。投资可能要半分钟以上，最多约 70 秒。</p>
               </li>
             </ul>
+            <p className="waiting-diff-note">难度越高 AI 想得越久，这是目前大模型的速度限制，选困难请预留更多时间。</p>
             <button
               type="button"
               className="btn btn-primary btn-sm"
