@@ -187,6 +187,8 @@ describe("settleOneProject tied sharing", () => {
     assert.equal(insured.wealth, 100);
     assert.equal(spectator.wealth, 0);
     assert.equal(result.playerGains.insured?.total, 100);
+    // 拆账：保险赔付单独记一笔，结算页不显示成「基础」
+    assert.equal(result.playerGains.insured?.insurance, 100);
   });
 
   it("risk explode: clawback allows negative wealth when history exceeds balance", () => {

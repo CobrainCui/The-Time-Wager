@@ -13,6 +13,11 @@ export interface AiTurnProgressProps {
   difficulty?: "easy" | "normal" | "hard";
   /** 该阶段最坏等待（毫秒）：服务端未下发 maxWaitMs 时用它兜底 */
   fallbackMaxWaitMs: number;
+  /**
+   * ready：投资类阶段，AI 交完会标「已准备」，按准备状态算完成数；
+   * status：拍卖阶段，AI 不标准备，只在有 AI 正在想时显示，按本拍品的思考状态算。
+   */
+  mode?: "ready" | "status";
   className?: string;
 }
 
@@ -35,13 +40,18 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
   serverNow,
   difficulty,
   fallbackMaxWaitMs,
+  mode = "ready",
   className,
 }) => {
   const skewRef = useServerClockSkewRef(serverNow);
   const [tick, setTick] = useState(0);
 
-  const aiPlayers = players.filter((p) => p.isAI);
-  const allReady = aiPlayers.length > 0 && aiPlayers.every((p) => p.ready);
+  const aiPlayers = players.filter((p) =>
+    mode === "status" ? p.isAI && Boolean(statuses?.[p.id]) : p.isAI
+  );
+  const isDone = (p: Player) =>
+    mode === "status" ? statuses?.[p.id]?.state !== "thinking" : p.ready;
+  const allReady = aiPlayers.length > 0 && aiPlayers.every(isDone);
 
   useEffect(() => {
     if (aiPlayers.length === 0 || allReady) return;
@@ -57,7 +67,7 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
     fallbackMaxWaitMs,
     ...Object.values(statuses ?? {}).map((s) => s.maxWaitMs ?? 0)
   );
-  const done = aiPlayers.filter((p) => p.ready).length;
+  const done = aiPlayers.filter(isDone).length;
 
   return (
     <div className={`ai-turn-progress${className ? ` ${className}` : ""}`} role="status" aria-live="polite">
@@ -74,20 +84,21 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
           const elapsedMs = status?.startedAt ? Math.max(0, now - status.startedAt) : 0;
           const percent = maxWaitMs > 0 ? Math.min(100, Math.round((elapsedMs / maxWaitMs) * 100)) : 0;
           let text = "准备中";
-          if (p.ready || status?.state === "idle") {
+          const pDone = isDone(p);
+          if (pDone || status?.state === "idle") {
             text = status?.stage === "fallback" ? "✓ 已按保守方案提交" : "✓ 已提交";
           } else if (status?.stage === "retrying") {
             text = "刚才卡住了，已重新发起";
           } else if (status?.state === "thinking") {
             text = "思考中";
           }
-          const showBar = !p.ready && status?.state === "thinking";
+          const showBar = !pDone && status?.state === "thinking";
           return (
             <li key={p.id} className="ai-turn-progress-row">
-              <span className={`ai-turn-progress-name${p.ready ? " is-done" : ""}`}>
+              <span className={`ai-turn-progress-name${pDone ? " is-done" : ""}`}>
                 {p.name}
               </span>
-              <span className={`ai-turn-progress-text${p.ready ? " is-done" : ""}`}>
+              <span className={`ai-turn-progress-text${pDone ? " is-done" : ""}`}>
                 {text}
                 {showBar ? ` · ${Math.round(elapsedMs / 1000)} 秒` : ""}
               </span>

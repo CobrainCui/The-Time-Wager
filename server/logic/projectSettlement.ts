@@ -469,6 +469,8 @@ export function settleOneProject(
             const g = result.playerGains[p.id] || zeroGain();
             g.base += payout;
             g.total += payout;
+            // 单独记一笔「保险赔付」，结算页才不会把它显示成投爆项目的「基础回报」
+            g.insurance = (g.insurance ?? 0) + payout;
             noteBeforeGold(g, "baseBeforeGold", 100, payout);
             result.playerGains[p.id] = g;
         }

@@ -21,6 +21,7 @@ import {
   handleAIPhase,
   isAiInOpeningWindow,
   pruneGroupThinkingStatuses,
+  setAiTurnStatus,
   sweepStaleChatThinkingStatuses,
   wakeAiOpeningWindowIfHumansReady,
 } from "./aiOrchestrator.js";
@@ -1235,4 +1236,50 @@ test("renameAiPlayer supports reroll and custom names in ROOM_WAITING with prope
     assert.equal(customOk.newName, "摸鱼冠军");
     assert.equal(ai.name, "摸鱼冠军");
   }
+});
+
+test("setAiTurnStatus: thinking again after submitted restarts timer and stage", () => {
+  const game = createInitialGame("ai-status-room", []);
+  const ai = { id: "ai-1", name: "小林", isAI: true } as unknown as Player;
+  setAiTurnStatus(game, ai, "thinking", null, { maxWaitMs: 20_000 });
+  setAiTurnStatus(game, ai, "thinking", null, { stage: "retrying", attempt: 2 });
+  const first = game.aiTurnStatuses!["ai-1"];
+  assert.equal(first.stage, "retrying");
+  setAiTurnStatus(game, ai, "idle", null, { stage: "fallback" });
+  assert.equal(game.aiTurnStatuses!["ai-1"].stage, "fallback");
+  // 同一阶段再次思考（如拍卖被反超后重新出价）：不能沿用上次的「已提交 / 卡住」和尝试次数
+  const before = Date.now();
+  setAiTurnStatus(game, ai, "thinking", null, {});
+  const again = game.aiTurnStatuses!["ai-1"];
+  assert.equal(again.state, "thinking");
+  assert.equal(again.stage, "thinking");
+  assert.equal(again.attempt, undefined);
+  assert.ok((again.startedAt ?? 0) >= before);
+  assert.equal(again.maxWaitMs, 20_000);
+});
+
+test("askProductAiWithFallback: first fast attempt carries no retry reason", async () => {
+  const seen: Array<{ attempt: number; phase: string; reason?: string }> = [];
+  let calls = 0;
+  await askProductAiWithFallback(
+    "sys",
+    "user",
+    {
+      config: { apiKey: "x", baseURL: "http://127.0.0.1:9", model: "m", provider: "openai" } as never,
+      label: "t",
+      fast: { timeoutMs: 1000, retryTimeoutMs: 500, maxOutputTokens: 100 },
+      onAttempt: (info) => seen.push(info),
+    },
+    (async () => {
+      calls += 1;
+      return calls === 1
+        ? { ok: false, data: null, raw: "", latencyMs: 1, error: "first token timeout 8000ms" }
+        : { ok: true, data: { a: 1 }, raw: "{}", latencyMs: 1 };
+    }) as never
+  );
+  assert.equal(seen.length, 2);
+  // 进度条只在「第 2 次快速尝试」或「思考失败转快速」时显示「已重新发起」
+  assert.equal(seen[0].attempt, 1);
+  assert.equal(seen[0].reason, undefined);
+  assert.equal(seen[1].attempt, 2);
 });

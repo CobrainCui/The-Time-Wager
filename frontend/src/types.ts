@@ -337,6 +337,8 @@ export interface PublicFeedItem {
   kind: "lottery" | "auction" | "project" | "era" | "system";
   text: string;
   timestamp: number;
+  /** 风险项目投爆时【保险】赔付（已计入 base） */
+  insurance?: number;
 }
 
 export interface AiTurnStatus {

@@ -274,6 +274,7 @@ export const AuctionView: React.FC<Props> = ({
             serverNow={game.serverNow}
             difficulty={game.aiDifficulty}
             fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 26_000 : 20_000}
+            mode="status"
           />
         </div>
 

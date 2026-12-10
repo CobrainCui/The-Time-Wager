@@ -566,6 +566,8 @@ export type AdminProjectAdjustEntry =
       kind: "withdraw";
       projectId: number;
       phase: "INVESTMENT" | "SETTLEMENT";
+  /** 风险项目投爆时【保险】赔付（正值，已计入 base）；用于结算页单独列账 */
+  insurance?: number;
     };
 
 export interface SettlementProjectResult {

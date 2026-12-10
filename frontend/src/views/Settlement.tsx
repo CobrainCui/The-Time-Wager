@@ -81,12 +81,14 @@ function personalGainLines(
   if (res.shortSold) return [];
   const penalty = gains.penalty ?? 0;
   const clawback = gains.clawback ?? 0;
-  const base = gains.base - clawback;
+  const insurance = gains.insurance ?? 0;
+  const base = gains.base - clawback - insurance;
   const rank = gains.rank - penalty;
   const lines: Array<{ label: string; value: number }> = [];
   if (base !== 0) lines.push({ label: "基础", value: base });
   if (rank !== 0) lines.push({ label: "排名奖", value: rank });
   if (gains.era !== 0) lines.push({ label: "时代加成", value: gains.era });
+  if (insurance !== 0) lines.push({ label: "保险赔付", value: insurance });
   if (penalty !== 0) lines.push({ label: "超额投资罚", value: penalty });
   if (clawback !== 0) lines.push({ label: "扣回前几轮收益", value: clawback });
   return lines;
@@ -671,7 +673,7 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                             </td>
                             <td style={{ padding: "0.875rem 1rem", textAlign: "center" }}>
                               <div style={{ fontSize: uiRem(0.8), color: statusSuffixColor, fontWeight: 600 }}>
-                                {statusSuffix.trim() || "进行中"}
+                                {statusSuffix.trim() === "⏳" ? "⏳ 进行中" : statusSuffix.trim() || "进行中"}
                               </div>
                               {lines.length > 0 && (
                                 <div style={{ marginTop: "0.2rem", fontSize: uiRem(0.68), lineHeight: 1.55, color: "var(--color-text-muted)" }}>
@@ -704,9 +706,6 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                       })}
                     </tbody>
                   </table>
-                </div>
-                <div style={{ padding: "0.7rem 1rem", borderTop: "1px solid rgba(255,255,255,0.05)", fontSize: uiRem(0.7), lineHeight: 1.5, color: "var(--color-text-muted)" }}>
-                  🔒 本表只显示你自己的数。其他玩家各自投了多少、手牌、出价不公开——这是博弈的一部分。
                 </div>
                 </>
               ) : (

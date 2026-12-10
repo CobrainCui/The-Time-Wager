@@ -374,7 +374,7 @@ async function ensureMinimumElapsed(startedAt: number, minMs: number, maxMs: num
   if (remaining > 0) await sleep(remaining);
 }
 
-function setAiTurnStatus(
+export function setAiTurnStatus(
   game: GameState,
   ai: Player,
   status: "thinking" | "idle",
@@ -397,10 +397,12 @@ function setAiTurnStatus(
       state: "thinking",
       phase: game.phase,
       updatedAt: now(),
-      startedAt: previous?.startedAt ?? now(),
-      stage: patch.stage ?? previous?.stage ?? "thinking",
+      startedAt: continuing?.startedAt ?? now(),
+      stage: patch.stage ?? continuing?.stage ?? "thinking",
+    // 上一条是「已提交」时（同一阶段再次思考，如拍卖被反超后重新出价），计时和状态从头算
+    const continuing = previous?.state === "thinking" ? previous : undefined;
       ...(patch.maxWaitMs != null ? { maxWaitMs: patch.maxWaitMs } : previous?.maxWaitMs != null ? { maxWaitMs: previous.maxWaitMs } : {}),
-      ...(patch.attempt != null ? { attempt: patch.attempt } : previous?.attempt != null ? { attempt: previous.attempt } : {}),
+      ...(patch.attempt != null ? { attempt: patch.attempt } : continuing?.attempt != null ? { attempt: continuing.attempt } : {}),
     };
   }
   if (io) broadcastUpdate(io, game);
@@ -2549,8 +2551,9 @@ async function runInvestmentTurn(
   if (hasModel) {
     setAiTurnStatus(game, ai, "thinking", io, { maxWaitMs: waitPlan.worstCaseMs });
   }
-  const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
-    if (!hasModel || info.phase !== "fast") return;
+  const onAttempt = (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => {
+    // 只有真的「重新发起」才显示：快速通道第 2 次，或思考失败后转快速；不带思考的首次尝试不算
+    if (!hasModel || info.phase !== "fast" || (info.attempt <= 1 && !info.reason)) return;
     setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
   };
   try {
@@ -2814,8 +2817,8 @@ async function runAuctionTurn(
 
     const lotSignal = getAuctionLotSignal(state, lotKey);
     let usedFallback = false;
-    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
-      if (!hasModel || info.phase !== "fast") return;
+    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => {
+      if (!hasModel || info.phase !== "fast" || (info.attempt <= 1 && !info.reason)) return;
       setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
     };
 
