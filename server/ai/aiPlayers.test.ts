@@ -842,6 +842,14 @@ test("opening negotiation window pauses AI locking until humans lock in or windo
   process.env.AI_INVEST_OPENING_WINDOW_MS = "10000";
   process.env.AI_INVEST_STAGGER_MAX_MS = "0";
   process.env.AI_OPENING_CHAT_ENABLED = "false";
+  // 本机若配置了真实模型 Key，AI 会去调线上模型，2 秒内锁不定；测试只验证本地兜底路径
+  const savedKeys = {
+    AI_API_KEY: process.env.AI_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+    SILICONFLOW_API_KEY: process.env.SILICONFLOW_API_KEY,
+  };
+  for (const k of Object.keys(savedKeys)) delete process.env[k];
 
   const { game, human, ai } = makeGame();
   game.roomId = "ai-opening-win-test";
@@ -872,6 +880,10 @@ test("opening negotiation window pauses AI locking until humans lock in or windo
     else process.env.AI_INVEST_STAGGER_MAX_MS = prevStagger;
     if (prevChat === undefined) delete process.env.AI_OPENING_CHAT_ENABLED;
     else process.env.AI_OPENING_CHAT_ENABLED = prevChat;
+    for (const [k, v] of Object.entries(savedKeys)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 
