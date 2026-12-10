@@ -184,7 +184,7 @@ test("首轮输出格式纠偏后再遇超时，仍会触发极速降思考重�
   const sharedConfig: AiModelConfig = {
     apiKey: "test-key",
     baseURL: "https://api.siliconflow.cn/v1",
-    model: "tencent/Hy4-preview",
+    model: "meituan-longcat/LongCat-2.0",
     provider: "siliconflow",
     source: "shared",
   };

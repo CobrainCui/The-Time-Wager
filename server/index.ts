@@ -66,6 +66,7 @@ import {
   initRuleAgentFaqPersistence,
 } from "./state/ruleAgentFaqStore.js";
 import { ensureAiProgress, pruneAiRooms, forgetAiRoom } from "./ai/aiOrchestrator.js";
+import { startModelHealthMonitor } from "./ai/aiModelHealth.js";
 import { ensureAutoHost, pruneAutoHostRooms, resetAutoHostState } from "./host/autoHost.js";
 import {
   broadcastLeaderboardToAllRooms,
@@ -1581,4 +1582,6 @@ setInterval(() => {
 
 server.listen(PORT, () => {
   console.log(`✅ 光阴对弈新新新 Server running on port ${PORT}`);
+  // 模型健康巡检：定时 ping 模型池，模型被下架/欠费时提前在日志和管理端暴露
+  startModelHealthMonitor();
 });

@@ -65,6 +65,7 @@ import {
   wakeAiOpeningWindowIfHumansReady,
 } from "../ai/aiOrchestrator.js";
 import { applyAiPreflightToGame, verifyAiAgents } from "../ai/aiPreflight.js";
+import { getModelHealth, getModelHealthSnapshot, sweepModelHealth } from "../ai/aiModelHealth.js";
 import { normalizeDifficulty } from "../ai/aiPersona.js";
 import { AI_CONFIG, getProductAiModelCatalog } from "../ai/aiConfig.js";
 import {
@@ -2220,10 +2221,24 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
       applyAiPreflightToGame(game, preflight);
       broadcastUpdate(io, game);
       if (!preflight.ok) {
+        // 结构化失败信息：房主可直接在等待房换模型（见 playerFixAiModel）
+        socket.emit("aiPreflightBlocked", {
+          at: preflight.at,
+          failures: preflight.failures.map((f) => ({
+            playerId: f.playerId,
+            name: f.name,
+            slot: f.slot,
+            model: f.model,
+            reason: f.reason ?? "模型连接检测失败",
+            hint: f.hint ?? "换一个可用模型后重试。",
+            message: f.message,
+          })),
+          alternatives: preflight.alternatives ?? [],
+        });
         socket.emit(
           "error",
           `AI 玩家还没准备好：${preflight.failures
-            .map((f) => `${f.name}（${f.message}）`)
+            .map((f) => `${f.name}（${f.reason ?? f.message}）`)
             .join("；")}`
         );
         return;
@@ -2241,6 +2256,74 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     broadcastRoomList(io);
     broadcastOnlinePlayers(io);
   });
+
+  /**
+   * 预检失败后，房主在等待房一键把某个 AI 换成可用模型。
+   * 这样模型下架/欠费时不必等管理员，也不会把房主卡死在「开始对局」。
+   */
+  socket.on(
+    "playerFixAiModel",
+    async (
+      { playerId, model } = {} as { playerId?: string; model?: string },
+      ack?: (res: unknown) => void
+    ) => {
+      const reply = typeof ack === "function" ? ack : () => {};
+      const roomId = getRoomId(socket);
+      const game = roomId ? rooms[roomId] : undefined;
+      if (!game) return reply({ ok: false, error: "当前房间不存在或已关闭" });
+      const me = game.players.find((p) => p.socketId === socket.id);
+      if (!me || game.roomOwnerId !== me.id) {
+        return reply({ ok: false, error: "只有房主可以更换 AI 模型" });
+      }
+      if (game.phase !== "ROOM_WAITING") {
+        return reply({ ok: false, error: "对局已开始，不能更换 AI 模型" });
+      }
+      if (!allow(`ai-fix:${socket.id}`, 10, 60_000)) {
+        return reply({ ok: false, error: "操作过于频繁，请稍后再试" });
+      }
+      const target = game.players.find((p) => p.id === String(playerId ?? "") && isAiPlayer(p));
+      if (!target) return reply({ ok: false, error: "找不到该 AI 玩家" });
+      const cleanModel = String(model ?? "").trim().slice(0, 120);
+      if (!cleanModel) return reply({ ok: false, error: "请选择一个要换成的模型" });
+      if (/[\s\r\n<>]/.test(cleanModel)) {
+        return reply({ ok: false, error: "模型名称包含非法字符" });
+      }
+      // 只允许换到目录里真实存在的模型，避免房主把座位写成随意字符串
+      const catalog = getProductAiModelCatalog();
+      const allowed = new Set<string>([
+        ...catalog.suggestedModels,
+        ...catalog.defaultSeatModels,
+        ...(catalog.defaultModel ? [catalog.defaultModel] : []),
+      ]);
+      if (allowed.size > 0 && !allowed.has(cleanModel)) {
+        return reply({ ok: false, error: "该模型不在可选列表内，请从建议里选择" });
+      }
+      const health = getModelHealth(cleanModel);
+      if (health && !health.ok) {
+        return reply({
+          ok: false,
+          error: `${cleanModel} 最近一次检测不可用（${health.title ?? "未知原因"}），换一个试试。`,
+        });
+      }
+      const res = setAiPlayerModel(game, target.id, cleanModel);
+      if (!res.ok) return reply({ ok: false, error: res.error });
+      game.logs.push(`🔧 房主把 AI「${target.name}」的模型换成 ${cleanModel}`);
+      broadcastUpdate(io, game);
+
+      const preflight = await verifyAiAgents(game, { force: true });
+      applyAiPreflightToGame(game, preflight);
+      broadcastUpdate(io, game);
+      if (!preflight.ok) {
+        return reply({
+          ok: false,
+          error: `换成 ${cleanModel} 后仍未通过检测：${preflight.failures
+            .map((f) => f.reason ?? f.message)
+            .join("；")}`,
+        });
+      }
+      return reply({ ok: true, model: cleanModel, name: target.name });
+    }
+  );
 
   /** 终局后当前房间内玩家（含未登录游客）拉取本局玩家视角完整复盘 */
   socket.on("playerRequestSessionReplay", (ack?: (res: unknown) => void) => {
@@ -3639,6 +3722,19 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     if (!socket.data.isSuperAdmin) return;
     socket.emit("adminAiModelCatalog", getProductAiModelCatalog());
   });
+
+  /** 管理端模型健康巡检：可带 force 立即巡检一次。 */
+  socket.on(
+    "adminModelHealth",
+    async ({ force } = {} as { force?: boolean }, ack?: (res: unknown) => void) => {
+      if (!socket.data.isSuperAdmin) return;
+      if (!allow(`admin-health:${socket.id}`, 6, 60_000)) return;
+      if (force) await sweepModelHealth();
+      const snapshot = getModelHealthSnapshot();
+      if (typeof ack === "function") ack(snapshot);
+      else socket.emit("adminModelHealthSnapshot", snapshot);
+    }
+  );
 
   socket.on("adminSetAiModel", ({ roomId, targetPlayerId, model } = {} as {
     roomId?: string;

@@ -359,6 +359,19 @@ export const ProjectCard: React.FC<{
           )}
         </div>
 
+        {project.type === "risk" && (me.riskGains?.[project.id] ?? 0) > 0 && (
+          <div
+            style={{
+              marginBottom: "0.6rem",
+              fontSize: uiRem(0.72),
+              lineHeight: 1.5,
+              color: "#fca5a5",
+            }}
+          >
+            若投爆，扣回你已拿到的 {me.riskGains?.[project.id] ?? 0}
+          </div>
+        )}
+
         {isAbandoned && (
           <div
             style={{

@@ -15,8 +15,9 @@ import dotenv from "dotenv";
 import OpenAI from "openai";
 import {
   MAX_AI_PLAYER_SLOTS,
-  resolveAiModelConfigForSlot,
+  resolveAiModelConfigForPlayer,
 } from "../dist/ai/aiConfig.js";
+import { resolveRequestedModelOverride } from "../dist/ai/aiRoster.js";
 import {
   isRuleAgentEnabled,
   resolveRuleAgentConfigMeta,
@@ -79,17 +80,26 @@ async function pingConfig(slot, cfg) {
 
 async function main() {
   const slots = slotsToCheck();
-  const rows = slots.map((slot) => ({ slot, cfg: resolveAiModelConfigForSlot(slot) }));
+  // 与开局时的真实分配保持一致：共享硅基流动 Key 时每个座位会自动分到不同模型，
+  // 自检必须检测「实际生效的模型」，否则会漏掉某个座位被分到已下架模型的情况。
+  const rows = slots.map((slot) => {
+    const override = resolveRequestedModelOverride(slot, {});
+    const cfg = resolveAiModelConfigForPlayer({ aiSlot: slot, aiModelOverride: override });
+    return { slot, cfg, override };
+  });
 
   console.log("");
   console.log("AI 座位配置（Key 只显示尾号，可安全截图给同伴排查）");
   console.log("─".repeat(72));
-  for (const { slot, cfg } of rows) {
+  for (const { slot, cfg, override } of rows) {
     if (!cfg) {
       console.log(`座位 ${slot}: 未配置 → 该 AI 会使用本地策略（不调用模型）`);
       continue;
     }
-    console.log(`座位 ${slot}: ${cfg.source} / ${cfg.provider} / ${cfg.model}`);
+    console.log(
+      `座位 ${slot}: ${cfg.source} / ${cfg.provider} / ${cfg.model}` +
+        (override ? "（开局时按座位自动分配）" : "")
+    );
     console.log(`  Key   : ${maskKey(cfg.apiKey)}`);
     console.log(`  BaseURL: ${cfg.baseURL ?? "（OpenAI 官方默认）"}`);
   }
@@ -124,6 +134,7 @@ async function main() {
 
   if (!ping) {
     console.log("提示：加 --ping 可实际调用一次模型，确认 Key / 模型名 / 网络都可用。");
+    console.log("服务端运行时还会每 30 分钟自动巡检模型池（AI_MODEL_HEALTH_INTERVAL_MS 可调）。");
     return;
   }
 

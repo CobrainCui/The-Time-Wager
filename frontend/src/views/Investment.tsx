@@ -3,6 +3,7 @@ import { uiRem } from "../utils/typography";
 import { GameState, Player } from "../types";
 import { socket } from "../socket";
 import { AutoHostCountdown } from "../components/AutoHostCountdown";
+import { AiTurnProgress } from "../components/AiTurnProgress";
 import { ProjectCard } from "../components/ProjectCard";
 import { EraThemeBanner } from "../components/EraThemeBanner";
 import { useActionCountdown } from "../hooks/useActionCountdown";
@@ -992,9 +993,6 @@ export const Investment: React.FC<Props> = ({
 
         {/* 提交区域；置于主内容外，避免挤占滚动高度计算 */}
         {!embed && (() => {
-          const thinkingNames = Object.entries(game.aiTurnStatuses ?? {})
-            .filter(([, st]) => st.state === "thinking")
-            .map(([pid]) => game.players.find((p) => p.id === pid)?.name ?? pid);
           return (
         <div
           ref={submitDockRef}
@@ -1015,24 +1013,14 @@ export const Investment: React.FC<Props> = ({
             zIndex: 50,
           }}
         >
-          {thinkingNames.length > 0 && (
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                padding: "0.2rem 0.65rem",
-                borderRadius: "9999px",
-                background: "rgba(234, 179, 8, 0.12)",
-                border: "1px solid rgba(234, 179, 8, 0.32)",
-                color: "#fde047",
-                fontSize: uiRem(0.75),
-                fontWeight: 600,
-              }}
-            >
-              ⏳ {thinkingNames.join("、")} 正在思考投资方案…
-            </div>
-          )}
+          <AiTurnProgress
+            statuses={game.aiTurnStatuses}
+            players={game.players}
+            serverNow={game.serverNow}
+            difficulty={game.aiDifficulty}
+            fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 69_000 : game.aiDifficulty === "easy" ? 37_000 : 54_000}
+            className="ai-turn-progress--dock"
+          />
           {game.autoHostEnabled && game.autoHostNextActionAt && (
             <AutoHostCountdown
               at={game.autoHostNextActionAt}

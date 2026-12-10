@@ -60,10 +60,25 @@ interface AiModelCatalog {
   defaultTokenBudgetPerGame: number;
 }
 
+/** 服务端模型健康巡检快照（不含 Key） */
+interface ModelHealthSnapshot {
+  checkedAt: number;
+  checkedModels: number;
+  intervalMs: number;
+  enabled: boolean;
+  entries: Array<{
+    model: string;
+    ok: boolean;
+    latencyMs: number;
+    checkedAt: number;
+    title?: string;
+    advice?: string;
+  }>;
+}
+
 const CARD_NAME_MAP: Record<string, string> = Object.fromEntries(
   Object.entries(BUFF_CARD_DEFS).map(([id, d]) => [id, d.name])
 );
-
 interface Props {
   game: GameState;
   onExit?: () => void;
@@ -109,6 +124,20 @@ export const AdminView: React.FC<Props> = ({
   const [aiCatalog, setAiCatalog] = useState<AiModelCatalog | null>(null);
   const [selectedAddModel, setSelectedAddModel] = useState<string>("");
   const [aiPreflightNote, setAiPreflightNote] = useState<string>("");
+  const [modelHealth, setModelHealth] = useState<ModelHealthSnapshot | null>(null);
+  const [healthBusy, setHealthBusy] = useState(false);
+
+  useEffect(() => {
+    const onSnapshot = (snap: ModelHealthSnapshot) => {
+      setModelHealth(snap);
+      setHealthBusy(false);
+    };
+    socket.on("adminModelHealthSnapshot", onSnapshot);
+    socket.emit("adminModelHealth", {});
+    return () => {
+      socket.off("adminModelHealthSnapshot", onSnapshot);
+    };
+  }, []);
   const aiAddDisabled =
     game.players.length >= 6 ||
     game.phase === "GAME_OVER" ||
@@ -1190,6 +1219,44 @@ export const AdminView: React.FC<Props> = ({
           >
             🔌 检测 AI 连接
           </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ background: "rgba(56,189,248,0.14)", border: "1px solid rgba(56,189,248,0.4)", color: "#7dd3fc" }}
+            onClick={() => {
+              setHealthBusy(true);
+              socket.emit("adminModelHealth", { force: true });
+              window.setTimeout(() => setHealthBusy(false), 20_000);
+            }}
+            disabled={healthBusy}
+            title="立即巡检模型池：模型被下架/欠费会提前暴露，不必等玩家点开局"
+          >
+            🧪 {healthBusy ? "巡检中…" : "巡检模型健康"}
+          </button>
+          {modelHealth && (
+            <span
+              style={{
+                fontSize: uiRem(0.72),
+                color: modelHealth.entries.some((e) => !e.ok) ? "#fca5a5" : "var(--color-text-muted)",
+                maxWidth: "46rem",
+                lineHeight: 1.45,
+              }}
+            >
+              {(() => {
+                const bad = modelHealth.entries.filter((e) => !e.ok);
+                const at = modelHealth.checkedAt
+                  ? new Date(modelHealth.checkedAt).toLocaleTimeString()
+                  : "尚未巡检";
+                if (!modelHealth.enabled) return "模型巡检已关闭（AI_MODEL_HEALTH_ENABLED=false）";
+                if (modelHealth.entries.length === 0) return `模型巡检：暂无数据（${at}）`;
+                return bad.length === 0
+                  ? `模型巡检：${modelHealth.entries.length} 个全部可用 · ${at}`
+                  : `模型巡检：${bad.length}/${modelHealth.entries.length} 不可用 ── ${bad
+                      .map((b) => `${b.model}${b.title ? `（${b.title}）` : ""}`)
+                      .join("；")}`;
+              })()}
+            </span>
+          )}
           <button
             type="button"
             className="btn btn-sm"

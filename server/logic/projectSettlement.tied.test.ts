@@ -136,11 +136,24 @@ describe("settleOneProject tied sharing", () => {
     // 保险只保风险投爆，短期不再赔
     assert.equal(result.playerGains.p1?.base, 50);
     assert.equal(result.playerGains.p1?.rank, -27);
+    assert.equal(result.playerGains.p1?.penalty, -27);
     assert.equal(result.playerGains.p2?.rank, -27);
     assert.equal(result.playerGains.p3?.rank, -15);
+    assert.equal(result.playerGains.p3?.penalty, -15);
     assert.equal(p1.wealth, 50 - 27);
     assert.equal(p2.wealth, 50 - 27);
     assert.equal(p3.wealth, 30 - 15);
+
+    // 结算页拆账：基础 + 排名奖 + 时代 + 超额投资罚 + 扣回 = 本轮回报
+    for (const g of Object.values(result.playerGains)) {
+      const lines =
+        (g.base - (g.clawback ?? 0)) +
+        (g.rank - (g.penalty ?? 0)) +
+        g.era +
+        (g.penalty ?? 0) +
+        (g.clawback ?? 0);
+      assert.equal(lines, g.total);
+    }
   });
 
   it("risk explode: insurance pays for historical participation even with no current investment", () => {
@@ -206,6 +219,16 @@ describe("settleOneProject tied sharing", () => {
     assert.equal(p.wealth, -70);
     assert.equal(p.riskGains[201], 0);
     assert.equal(result.playerGains.p?.base, -historyGain);
+    // 拆账：扣回历史收益单独记一笔，方便结算页按名目显示
+    assert.equal(result.playerGains.p?.clawback, -historyGain);
+    const g = result.playerGains.p!;
+    const lines =
+      (g.base - (g.clawback ?? 0)) +
+      (g.rank - (g.penalty ?? 0)) +
+      g.era +
+      (g.penalty ?? 0) +
+      (g.clawback ?? 0);
+    assert.equal(lines, g.total);
   });
 
   it("short exact complete: tied first share rank and era +50", () => {

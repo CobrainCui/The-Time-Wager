@@ -169,7 +169,7 @@ test("resolveAiModelConfigForPlayer 支持单座位模型覆盖且不泄露密�
     const catalog = getProductAiModelCatalog();
     assert.equal(catalog.keyConfigured, true);
     assert.equal(catalog.isSiliconFlow, true);
-    assert.ok(catalog.modelPoolGroups.length >= 7);
+    assert.ok(catalog.modelPoolGroups.length >= 6);
     assert.equal(JSON.stringify(catalog).includes("sk-secret-value-123456"), false);
   });
 });
@@ -189,7 +189,7 @@ test("硅基流动过滤未验证旧模型并返回实测 5 家高速默认阵�
         "Qwen/Qwen3.6-35B-A3B",
         "zai-org/GLM-5.2",
         "Pro/moonshotai/Kimi-K2.6",
-        "tencent/Hy4-preview",
+        "meituan-longcat/LongCat-2.0",
       ]);
     }
   );

@@ -71,6 +71,27 @@ function longTermForPlayer(me: Player, projectId: number) {
   return me.longTerm[projectId] ?? me.longTerm[String(projectId) as unknown as number];
 }
 
+/** 结算明细拆账：把混在「基础 / 排名」里的扣钱项单独列出来 */
+function personalGainLines(
+  gains: GainBreakdown,
+  res: SettlementProjectResult,
+  isLongAbandon: boolean
+): Array<{ label: string; value: number }> {
+  if (isLongAbandon) return [{ label: "结算", value: gains.total }];
+  if (res.shortSold) return [];
+  const penalty = gains.penalty ?? 0;
+  const clawback = gains.clawback ?? 0;
+  const base = gains.base - clawback;
+  const rank = gains.rank - penalty;
+  const lines: Array<{ label: string; value: number }> = [];
+  if (base !== 0) lines.push({ label: "基础", value: base });
+  if (rank !== 0) lines.push({ label: "排名奖", value: rank });
+  if (gains.era !== 0) lines.push({ label: "时代加成", value: gains.era });
+  if (penalty !== 0) lines.push({ label: "超额投资罚", value: penalty });
+  if (clawback !== 0) lines.push({ label: "扣回前几轮收益", value: clawback });
+  return lines;
+}
+
 function projectOnBoard(game: GameState, projectId: number): ActiveProject | undefined {
   for (const list of [game.activeProjects, game.completedProjects, game.uncompletedProjects]) {
     const found = list.find((p) => p.id === projectId);
@@ -620,11 +641,12 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                 <h3 style={{ fontWeight: 700, color: "white", fontSize: uiRem(1) }}>🧾 个人投资结算单</h3>
               </div>
               {myProjects.length > 0 ? (
+                <>
                 <div style={{ overflowX: "auto" }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: uiRem(0.875) }}>
                     <thead>
                       <tr style={{ background: "rgba(255,255,255,0.03)", color: "var(--color-text-muted)" }}>
-                        {["项目名称", "投入", "基础+排名+时代", "总回报"].map((h, i) => (
+                        {["项目", "投入", "结果", "本轮回报"].map((h, i) => (
                           <th key={i} style={{ padding: "0.75rem 1rem", fontWeight: 700, fontSize: uiRem(0.7), textTransform: "uppercase", letterSpacing: "0.06em", textAlign: i > 0 ? "center" : "left", whiteSpace: "nowrap" }}>
                             {h}
                           </th>
@@ -638,23 +660,32 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                         const longState = me.longTerm[res.projectId]?.status;
                         const { statusSuffix, statusSuffixColor, rowColor } = projectStatusSuffix(res, longState);
                         const isLongAbandon = !res.shortSold && res.type === "long" && longState === "abandoned";
+                        const lines = personalGainLines(gains, res, isLongAbandon);
                         return (
                           <tr key={res.projectId} style={{ borderTop: "1px solid rgba(255,255,255,0.04)" }}>
                             <td style={{ padding: "0.875rem 1rem", color: "white", fontWeight: 600 }}>
                               {res.name}
-                              <span style={{ marginLeft: "0.375rem", fontSize: uiRem(0.7), color: statusSuffixColor }}>{statusSuffix}</span>
                             </td>
                             <td style={{ padding: "0.875rem 1rem", textAlign: "center", fontFamily: "var(--font-mono)", color: "var(--color-text-secondary)" }}>
                               {myInvest}
                             </td>
-                            <td style={{ padding: "0.875rem 1rem", textAlign: "center", fontFamily: "var(--font-mono)", fontSize: uiRem(0.8), color: rowColor }}>
-                              {res.shortSold
-                                ? gains.total !== 0
-                                  ? formatGainBreakdown(gains.base, gains.rank, gains.era, gains)
-                                  : "清零"
-                                : isLongAbandon
-                                ? `结算 ${gains.total}`
-                                : formatGainBreakdown(gains.base, gains.rank, gains.era, gains)}
+                            <td style={{ padding: "0.875rem 1rem", textAlign: "center" }}>
+                              <div style={{ fontSize: uiRem(0.8), color: statusSuffixColor, fontWeight: 600 }}>
+                                {statusSuffix.trim() || "进行中"}
+                              </div>
+                              {lines.length > 0 && (
+                                <div style={{ marginTop: "0.2rem", fontSize: uiRem(0.68), lineHeight: 1.55, color: "var(--color-text-muted)" }}>
+                                  {lines.map((line, i) => (
+                                    <span key={line.label}>
+                                      {i > 0 && " · "}
+                                      <span style={{ color: line.value < 0 ? "#f87171" : undefined }}>
+                                        {line.label} {line.value > 0 ? "+" : ""}
+                                        {line.value}
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </td>
                             <td
                               style={{
@@ -674,6 +705,10 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                     </tbody>
                   </table>
                 </div>
+                <div style={{ padding: "0.7rem 1rem", borderTop: "1px solid rgba(255,255,255,0.05)", fontSize: uiRem(0.7), lineHeight: 1.5, color: "var(--color-text-muted)" }}>
+                  🔒 本表只显示你自己的数。其他玩家各自投了多少、手牌、出价不公开——这是博弈的一部分。
+                </div>
+                </>
               ) : (
                 <div style={{ padding: "2.5rem", textAlign: "center", color: "var(--color-text-muted)" }}>
                   本轮未进行有效投资

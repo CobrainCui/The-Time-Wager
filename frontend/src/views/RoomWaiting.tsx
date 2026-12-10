@@ -28,6 +28,16 @@ interface Props {
 const MIN_PLAYERS = 4;
 const MAX_SEATS = 6;
 
+/** 服务端 aiPreflightBlocked 下发的可替换模型（含「换了有什么不同」） */
+interface ModelAlternative {
+  model: string;
+  label: string;
+  vendor: string;
+  speed: string;
+  latencyMs?: number;
+  note: string;
+}
+
 function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     return navigator.clipboard.writeText(text).then(
@@ -78,6 +88,18 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     text: string;
   } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [blocked, setBlocked] = useState<{
+    failures: Array<{
+      playerId: string;
+      name: string;
+      slot: number | null;
+      model: string | null;
+      reason: string;
+      hint: string;
+    }>;
+    alternatives: ModelAlternative[];
+  } | null>(null);
+  const [fixingModel, setFixingModel] = useState<string | null>(null);
 
   useEffect(() => {
     if (!difficultyHelpOpen && !renameTarget) return;
@@ -141,9 +163,41 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
   const difficulty = game.aiDifficulty ?? "normal";
 
   useEffect(() => {
+    if (game.phase !== "ROOM_WAITING") {
+      setBlocked(null);
+      setFixingModel(null);
+    }
+  }, [game.phase]);
+
+  useEffect(() => {
     const onError = (msg: string) => {
       setStarting(false);
       setError(String(msg || "开局失败，请重试"));
+    };
+    const onBlocked = (payload: {
+      failures?: Array<{
+        playerId?: string;
+        name?: string;
+        slot?: number | null;
+        model?: string | null;
+        reason?: string;
+        hint?: string;
+      }>;
+      alternatives?: ModelAlternative[];
+    }) => {
+      setStarting(false);
+      setFixingModel(null);
+      setBlocked({
+        failures: (payload?.failures ?? []).map((f) => ({
+          playerId: String(f?.playerId ?? ""),
+          name: String(f?.name ?? "AI 玩家"),
+          slot: typeof f?.slot === "number" ? f.slot : null,
+          model: f?.model ?? null,
+          reason: String(f?.reason ?? "模型连接检测失败"),
+          hint: String(f?.hint ?? "换一个可用模型后重试。"),
+        })),
+        alternatives: Array.isArray(payload?.alternatives) ? payload.alternatives : [],
+      });
     };
     const onRecruitResult = (payload: {
       ok?: boolean;
@@ -162,9 +216,11 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
       }
     };
     socket.on("error", onError);
+    socket.on("aiPreflightBlocked", onBlocked);
     socket.on("recruitActionResult", onRecruitResult);
     return () => {
       socket.off("error", onError);
+      socket.off("aiPreflightBlocked", onBlocked);
       socket.off("recruitActionResult", onRecruitResult);
     };
   }, []);
@@ -337,6 +393,45 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
     setStarting(true);
     socket.emit("playerStartGame");
     window.setTimeout(() => setStarting(false), 12000);
+  };
+
+  /** 预检失败后：把出问题的 AI 换成候选模型，成功后自动重试开局 */
+  const fixWithModel = (alt: ModelAlternative) => {
+    if (fixingModel) return;
+    const targets = blocked?.failures ?? [];
+    if (targets.length === 0) return;
+    setError(null);
+    setFixingModel(alt.model);
+    let index = 0;
+    let failedMessage: string | null = null;
+    const finish = () => {
+      setFixingModel(null);
+      if (failedMessage) {
+        setError(failedMessage);
+        setStarting(false);
+        return;
+      }
+      setBlocked(null);
+      setStarting(true);
+      socket.emit("playerStartGame");
+      window.setTimeout(() => setStarting(false), 12000);
+    };
+    const step = () => {
+      if (index >= targets.length) {
+        finish();
+        return;
+      }
+      const failure = targets[index++];
+      socket.emit(
+        "playerFixAiModel",
+        { playerId: failure.playerId, model: alt.model },
+        (res?: { ok?: boolean; error?: string }) => {
+          if (!res?.ok) failedMessage = res?.error || "换模型失败，请重试";
+          step();
+        }
+      );
+    };
+    step();
   };
 
   const inviteLink =
@@ -585,7 +680,62 @@ export const RoomWaiting: React.FC<Props> = ({ game, me, tagImages = {}, embed =
                 至少需要 {MIN_PLAYERS} 人才能开局（还差 {MIN_PLAYERS - seatedCount} 人）：可等待朋友进房，或点击上方「一键补齐 AI 玩家」。
               </p>
             )}
-            {error && <p className="waiting-error" role="alert">{error}</p>}
+            {error && !(blocked && isOwner) && <p className="waiting-error" role="alert">{error}</p>}
+            {blocked && isOwner && (
+              <div className="waiting-ai-fix" role="alert">
+                <div className="waiting-ai-fix-head">
+                  ⚠️ AI 模型当前不可用，已阻止开局
+                </div>
+                <ul className="waiting-ai-fix-list">
+                  {blocked.failures.map((f) => (
+                    <li key={f.playerId}>
+                      <strong>{f.name}</strong>
+                      <span className="waiting-ai-fix-meta">
+                        AI 座位 {f.slot ?? "?"} · <code>{f.model ?? "未配置"}</code>
+                      </span>
+                      <em>{f.reason}</em>
+                      <span className="waiting-ai-fix-hint">{f.hint}</span>
+                    </li>
+                  ))}
+                </ul>
+                {blocked.alternatives.length > 0 ? (
+                  <>
+                    <div className="waiting-ai-fix-title">
+                      一键换模型（换完自动重试开局，会先重新检测）
+                    </div>
+                    <div className="waiting-ai-fix-options">
+                      {blocked.alternatives.map((alt) => (
+                        <button
+                          key={alt.model}
+                          type="button"
+                          className="waiting-ai-fix-option"
+                          onClick={() => fixWithModel(alt)}
+                          disabled={Boolean(fixingModel)}
+                        >
+                          <strong>{alt.label}</strong>
+                          <span className="waiting-ai-fix-option-meta">
+                            {alt.vendor} · {alt.speed}
+                            {typeof alt.latencyMs === "number"
+                              ? ` · 实测 ${(alt.latencyMs / 1000).toFixed(1)}s`
+                              : ""}
+                          </span>
+                          <em>{alt.note}</em>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="waiting-ai-fix-hint">
+                    暂时没有可替换模型，请让管理员检查模型配置或稍后再试。
+                  </p>
+                )}
+                {fixingModel && (
+                  <p className="waiting-ai-fix-hint">
+                    正在换成 {fixingModel} 并重新检测，请稍候…
+                  </p>
+                )}
+              </div>
+            )}
             <p className="waiting-note waiting-note--muted">
               不会自动倒计时开局；所有设置仅本房间生效，房主点「开始对局」后锁定。
             </p>

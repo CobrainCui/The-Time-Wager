@@ -30,6 +30,7 @@ import {
   getTopStarterQuestions,
   recordFirstTurnQuestion,
 } from "../state/ruleAgentFaqStore.js";
+import { humanizeRuleAgentReply } from "./ruleAgentTerminology.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -244,13 +245,15 @@ export function isRuleAgentEnabled(): boolean {
   return v !== "false" && v !== "0" && v !== "off";
 }
 
-/** 把 LLM 回复中的 markdown 加粗/斜体标记（**x**、*x*、***x***）转换为中文引号 */
+/**
+ * 回复排版归一：保留 **加粗**（交给前端轻量渲染），去掉标题井号、三级加粗与下划线加粗。
+ * 旧实现把加粗改成「」，玩家会看到一堆引号；现在前端支持加粗与列表，直接保留标记。
+ */
 function prettifyReply(text: string): string {
   return text
-    .replace(/(\*{1,3})([^*\n]+?)\1/g, "「$2」")
-    // 折叠转换后可能出现的同向嵌套引号（如 **「x」** → 「「x」」）
-    .replace(/「「/g, "「")
-    .replace(/」」/g, "」");
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]*/gm, "")
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, "**$1**")
+    .replace(/__([^_\n]+)__/g, "**$1**");
 }
 
 let cachedClientEntry: { key: string; client: OpenAI } | null = null;
@@ -873,13 +876,13 @@ export interface RuleAgentResult {
   followUps?: string[];
 }
 
-/** 最终回复统一过输出闸门；PII 被隐去时补一句透明说明。 */
+/** 最终回复统一过「出口兜底」+ 输出闸门；PII 被隐去时补一句透明说明。 */
 function finalizeRuleReply(
   text: string,
   screen: RuleAgentInputScreen,
   followUps?: string[]
 ): RuleAgentResult {
-  const guarded = guardRuleAgentReply(text);
+  const guarded = guardRuleAgentReply(humanizeRuleAgentReply(text));
   if (!guarded.ok) {
     return { relevant: true, reply: guarded.text, guardrail: "unsafe_output" };
   }

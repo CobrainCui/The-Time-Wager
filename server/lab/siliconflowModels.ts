@@ -13,7 +13,9 @@ export const SILICONFLOW_DEFAULT_BASE_URL = "https://api.siliconflow.cn/v1";
 export const SILICONFLOW_PLACEHOLDER_KEY = "sk-siliconflow-placeholder";
 
 /**
- * 硅基流动（docs.siliconflow.cn）已实测可用且最近发布的中国主流厂商对话/推理模型（8 家厂商，共 12 款）。
+ * 硅基流动（docs.siliconflow.cn）已实测可用且最近发布的中国主流厂商对话/推理模型（6 家厂商，共 10 款）。
+ * 2026-12-10 按线上 /v1/models 复核：已剔除被硅基流动停用的 tencent/Hy4-preview（403 code 30003 Model disabled）
+ * 与已下架的 XingChenAGI/Xing4.0-29B。
  */
 export const SILICONFLOW_MODEL_GROUPS: SiliconFlowModelGroup[] = [
   {
@@ -77,16 +79,6 @@ export const SILICONFLOW_MODEL_GROUPS: SiliconFlowModelGroup[] = [
     ],
   },
   {
-    vendor: "腾讯混元 Hunyuan",
-    models: [
-      {
-        id: "tencent/Hy4-preview",
-        label: "Hy4-preview（腾讯混元最新旗舰 · 实测可用）",
-        vendor: "腾讯混元 Hunyuan",
-      },
-    ],
-  },
-  {
     vendor: "美团龙猫 LongCat",
     models: [
       {
@@ -106,16 +98,6 @@ export const SILICONFLOW_MODEL_GROUPS: SiliconFlowModelGroup[] = [
       },
     ],
   },
-  {
-    vendor: "星辰 XingChen",
-    models: [
-      {
-        id: "XingChenAGI/Xing4.0-29B",
-        label: "Xing4.0-29B（星辰最新推理 · 实测可用）",
-        vendor: "星辰 XingChen",
-      },
-    ],
-  },
 ];
 
 export const SILICONFLOW_ALL_MODEL_IDS: string[] = SILICONFLOW_MODEL_GROUPS.flatMap((g) =>
@@ -128,6 +110,6 @@ export const DEFAULT_LAB_SIX_SEAT_MODELS: string[] = [
   "Qwen/Qwen3.6-35B-A3B",
   "zai-org/GLM-5.2",
   "Pro/moonshotai/Kimi-K2.6",
-  "tencent/Hy4-preview",
+  "meituan-longcat/LongCat-2.0",
   "inclusionAI/Ling-flash-2.0",
 ];

@@ -1,20 +1,24 @@
 /**
  * AI 开局前连通性检测（严格 Agent 模式）。
  *
- * 目的：不联网 / Key 失效 / 模型名错误时，**不允许开局**，
+ * 目的：不联网 / Key 失效 / 模型名错误 / 模型被下架时，**不允许开局**，
  * 而不是让 AI 在局内悄悄退回本地策略。
  *
  * 检测只发一条极短请求（个位数 token），成功后缓存一段时间，
  * 避免每次点击开局都重复消耗额度。
+ *
+ * 失败时除了原因，还会带上「换哪个模型 / 换了有什么不同」的建议，
+ * 让房主在等待房就能一键修复，而不是只看到一句 403。
  */
-import OpenAI from "openai";
 import type { GameState, Player } from "../state/gameState.js";
 import { isAiPlayer } from "../util/isAiPlayer.js";
+import { AI_CONFIG, resolveAiModelConfigForPlayer, type AiModelConfig } from "./aiConfig.js";
 import {
-  AI_CONFIG,
-  resolveAiModelConfigForPlayer,
-  type AiModelConfig,
-} from "./aiConfig.js";
+  classifyModelFailure,
+  pingAiModelConfig,
+  type ModelFailureInfo,
+} from "./aiModelProbe.js";
+import { suggestModelAlternatives, recordModelHealth, type ModelAlternative } from "./aiModelHealth.js";
 
 export interface AiPreflightFailure {
   playerId: string;
@@ -22,7 +26,15 @@ export interface AiPreflightFailure {
   slot: number | null;
   model: string | null;
   kind: "preflight" | "not_configured";
+  /** 原始错误（已脱敏） */
   message: string;
+  /** 中文原因（如「供应商拒绝该模型（多半已下架 / 未开通）」） */
+  reason?: string;
+  /** 下一步建议 */
+  hint?: string;
+  status?: number;
+  /** 该失败座位可替换的模型（含「换了有什么不同」） */
+  alternatives?: ModelAlternative[];
 }
 
 export interface AiPreflightSeatResult {
@@ -33,6 +45,7 @@ export interface AiPreflightSeatResult {
   ok: boolean;
   latencyMs: number;
   message?: string;
+  reason?: string;
 }
 
 export interface AiPreflightResult {
@@ -40,6 +53,8 @@ export interface AiPreflightResult {
   checked: number;
   failures: AiPreflightFailure[];
   results?: AiPreflightSeatResult[];
+  /** 失败时给出的可替换模型（不含 Key） */
+  alternatives?: ModelAlternative[];
   at: number;
   /** 全部命中缓存时为 true（没有产生新请求） */
   cached: boolean;
@@ -50,10 +65,13 @@ interface CacheEntry {
   at: number;
   latencyMs?: number;
   message?: string;
+  status?: number;
+  reason?: string;
+  hint?: string;
 }
 
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<{ ok: boolean; latencyMs: number; message?: string }>>();
+const inFlight = new Map<string, Promise<{ ok: boolean; latencyMs: number; message?: string; status?: number }>>();
 
 function aiPlayers(game: GameState): Player[] {
   return game.players.filter((p) => isAiPlayer(p) && p.connected);
@@ -70,86 +88,15 @@ function isFresh(entry: CacheEntry, now: number): boolean {
   return now - entry.at < ttl;
 }
 
-function isSiliconFlowCfg(cfg: AiModelConfig): boolean {
-  return /siliconflow/i.test(cfg.provider) || /siliconflow\./i.test(cfg.baseURL ?? "");
-}
-
-function isTransientPreflightError(error: unknown): boolean {
-  const status = (error as { status?: number } | undefined)?.status;
-  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
-    return true;
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return /timeout|timed out|terminated|connection error|hang up|socket|ECONNRESET|ETIMEDOUT|fetch failed|429|500|502|503|504/i.test(
-    message
-  );
-}
-
-function isParamBadRequest(error: unknown): boolean {
-  const status = (error as { status?: number } | undefined)?.status;
-  const message = error instanceof Error ? error.message : String(error);
-  if (
-    /supported API model names|model[_\s-]*not[_\s-]*found|does not exist|invalid.*model|unknown.*model|insufficient|unauthorized|authentication|api[_\s-]*key|\b401\b|\b402\b|\b403\b/i.test(
-      message
-    )
-  ) {
-    return false;
-  }
-  if (status === 400) return true;
-  return /\b400\b|invalid.*param|unknown.*field|extra_forbidden|unrecognized|enable_thinking/i.test(
-    message
-  );
-}
-
-async function pingConfig(
-  cfg: AiModelConfig
-): Promise<{ ok: boolean; latencyMs: number; message?: string }> {
-  const started = Date.now();
-  const client = new OpenAI({
-    apiKey: cfg.apiKey,
-    ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
-    maxRetries: 0,
-  });
-  let includeDisableThinking = isSiliconFlowCfg(cfg);
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const body = {
-        model: cfg.model,
-        temperature: 0,
-        max_tokens: 16,
-        messages: [
-          { role: "system" as const, content: "只回复 ok" },
-          { role: "user" as const, content: "ping" },
-        ],
-        ...(includeDisableThinking ? { enable_thinking: false } : {}),
-      } as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
-      await client.chat.completions.create(body, { timeout: AI_CONFIG.preflightTimeoutMs });
-      return { ok: true, latencyMs: Date.now() - started };
-    } catch (error) {
-      if (attempt === 0) {
-        if (includeDisableThinking && isParamBadRequest(error)) {
-          includeDisableThinking = false;
-          continue;
-        }
-        if (isTransientPreflightError(error)) {
-          await new Promise((r) => setTimeout(r, 400));
-          continue;
-        }
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      return {
-        ok: false,
-        latencyMs: Date.now() - started,
-        message: message.replace(/sk-[A-Za-z0-9_-]+/g, "sk-***").slice(0, 200),
-      };
-    }
-  }
-  return { ok: false, latencyMs: Date.now() - started, message: "preflight failed" };
-}
-
-function failureFor(ai: Player, message: string, kind: AiPreflightFailure["kind"]): AiPreflightFailure {
+function failureFor(
+  ai: Player,
+  message: string,
+  kind: AiPreflightFailure["kind"],
+  info?: ModelFailureInfo
+): AiPreflightFailure {
   const cfg = resolveAiModelConfigForPlayer(ai);
+  const alternatives =
+    cfg && kind === "preflight" ? suggestModelAlternatives(cfg.model, { limit: 3 }) : undefined;
   return {
     playerId: ai.id,
     name: ai.name,
@@ -157,6 +104,9 @@ function failureFor(ai: Player, message: string, kind: AiPreflightFailure["kind"
     model: cfg?.model ?? null,
     kind,
     message,
+    ...(info ? { reason: info.title, hint: info.advice } : {}),
+    ...(info?.status != null ? { status: info.status } : {}),
+    ...(alternatives && alternatives.length > 0 ? { alternatives } : {}),
   };
 }
 
@@ -198,18 +148,29 @@ export function cachedAiPreflight(game: GameState, now = Date.now()): AiPrefligh
       ok: entry.ok,
       latencyMs: entry.latencyMs ?? 0,
       ...(entry.message ? { message: entry.message } : {}),
+      ...(entry.reason ? { reason: entry.reason } : {}),
     });
     if (!entry.ok) {
       failures.push(
-        failureFor(ai, entry.message ?? "模型连接检测失败", "preflight")
+        failureFor(
+          ai,
+          entry.message ?? "模型连接检测失败",
+          "preflight",
+          entry.reason
+            ? { kind: "unknown", title: entry.reason, advice: entry.hint ?? "", retryable: false }
+            : classifyModelFailure({ status: entry.status, message: entry.message ?? "" })
+        )
       );
     }
   }
+  const alternatives =
+    failures.length > 0 ? suggestModelAlternatives(failures[0].model ?? "", { limit: 3 }) : undefined;
   return {
     ok: failures.length === 0,
     checked: ais.length,
     failures,
     results,
+    ...(alternatives && alternatives.length > 0 ? { alternatives } : {}),
     at: now,
     cached: true,
   };
@@ -228,7 +189,9 @@ export function canStartWithAi(game: GameState): { ok: boolean; message?: string
     };
   }
   if (!cached.ok) {
-    const names = cached.failures.map((f) => `${f.name}（${f.message}）`).join("；");
+    const names = cached.failures
+      .map((f) => `${f.name}（${f.reason ?? f.message}）`)
+      .join("；");
     return {
       ok: false,
       message: `严格 Agent 模式：${names}。修复后请点「检测 AI 连接」再开局。`,
@@ -287,15 +250,22 @@ export async function verifyAiAgents(
     entries.map(async ([sig, { cfg, players }]) => {
       let pending = inFlight.get(sig);
       if (!pending) {
-        pending = pingConfig(cfg).finally(() => inFlight.delete(sig));
+        pending = pingAiModelConfig(cfg).finally(() => inFlight.delete(sig));
         inFlight.set(sig, pending);
       }
       const result = await pending;
+      const info = result.ok ? null : classifyModelFailure({ status: result.status, message: result.message ?? "" });
+      recordModelHealth(cfg.model, result.ok, result.latencyMs, {
+        status: result.status,
+        message: result.message,
+      });
       cache.set(sig, {
         ok: result.ok,
         at: Date.now(),
         latencyMs: result.latencyMs,
         message: result.message,
+        status: result.status,
+        ...(info ? { reason: info.title, hint: info.advice } : {}),
       });
       for (const ai of players) {
         results.push({
@@ -306,21 +276,28 @@ export async function verifyAiAgents(
           ok: result.ok,
           latencyMs: result.latencyMs,
           ...(result.message ? { message: result.message } : {}),
+          ...(info ? { reason: info.title } : {}),
         });
       }
       if (!result.ok) {
         for (const ai of players) {
-          failures.push(failureFor(ai, result.message ?? "模型连接检测失败", "preflight"));
+          failures.push(
+            failureFor(ai, result.message ?? "模型连接检测失败", "preflight", info ?? undefined)
+          );
         }
       }
     })
   );
+
+  const alternatives =
+    failures.length > 0 ? suggestModelAlternatives(failures[0].model ?? "", { limit: 3 }) : undefined;
 
   return {
     ok: failures.length === 0,
     checked: entries.length,
     failures,
     results,
+    ...(alternatives && alternatives.length > 0 ? { alternatives } : {}),
     at: Date.now(),
     cached: false,
   };

@@ -7,6 +7,7 @@ import {
   type RuleAgentTurn,
 } from "../../api/ruleAgent";
 import { NewChatIcon, RuleAgentIcon } from "../icons/RuleAgentIcon";
+import { RuleAgentRichText } from "./RuleAgentRichText";
 
 /**
  * 规则讲解员智能体聊天入口（内嵌自 郑先隽-PBL/GameInstruction）。
@@ -364,7 +365,11 @@ export const RuleAgentChat: React.FC<RuleAgentChatProps> = ({
                     }${guardLabel ? " rule-agent-bubble--guard" : ""}`}
                   >
                     {guardLabel && <span className="rule-agent-guard-tag">{guardLabel}</span>}
-                    {m.content}
+                    {m.role === "assistant" ? (
+                      <RuleAgentRichText text={m.content} />
+                    ) : (
+                      m.content
+                    )}
                   </div>
                   {m.role === "assistant" && m.followUps && m.followUps.length > 0 && (
                     <div className="rule-agent-quick-chips" aria-label="快捷追问">

@@ -148,6 +148,14 @@ export interface AiTurnStatus {
   state: "thinking" | "idle";
   phase?: Phase;
   updatedAt: number;
+  /** 本阶段开始等待的时间（前端据此显示已等待秒数） */
+  startedAt?: number;
+  /** thinking：正在想；retrying：卡住后已重新发起；submitted：已提交；fallback：按保守方案提交 */
+  stage?: "thinking" | "retrying" | "submitted" | "fallback";
+  /** 本难度最坏等待上限（毫秒），前端进度条按它画 */
+  maxWaitMs?: number;
+  /** 当前第几次尝试（1 起） */
+  attempt?: number;
 }
 
 export interface AiChatStatusEntry {
@@ -540,6 +548,10 @@ export interface GainBreakdown {
   rankBeforeGold?: number;
   /** 点石成金乘算前的时代加成合计；仅该分项被乘过时存在 */
   eraBeforeGold?: number;
+  /** 超额投资罚（负值，已计入 rank）；用于结算页单独列账 */
+  penalty?: number;
+  /** 风险项目投爆时扣回的历史收益（负值，已计入 base）；用于结算页单独列账 */
+  clawback?: number;
 }
 
 export type AdminProjectAdjustEntry =

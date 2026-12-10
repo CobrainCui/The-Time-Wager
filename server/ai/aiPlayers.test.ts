@@ -17,6 +17,7 @@ import {
   forgetAiRoom,
   getAiPhaseKey,
   getProductAiThinkingOptions,
+  getProductAiWaitPlan,
   handleAIPhase,
   isAiInOpeningWindow,
   pruneGroupThinkingStatuses,
@@ -723,7 +724,7 @@ test("fillAiPlayers on SiliconFlow assigns 5 verified domestic models by default
         "Qwen/Qwen3.6-35B-A3B",
         "zai-org/GLM-5.2",
         "Pro/moonshotai/Kimi-K2.6",
-        "tencent/Hy4-preview",
+        "meituan-longcat/LongCat-2.0",
       ]
     );
 
@@ -1092,6 +1093,52 @@ test("AI nickname pool picks unique random names avoiding human/AI collisions an
   assert.ok(fallbackName === "橘子汽2" || fallbackName === "冰美式2");
 });
 
+test("AI 等待分档：三档难度最坏时长与方案 A3 表格一致", () => {
+  const prevInvestThink = process.env.AI_INVEST_THINKING;
+  delete process.env.AI_INVEST_THINKING;
+  try {
+    const easyInvest = getProductAiWaitPlan("easy", "investment");
+    const normalInvest = getProductAiWaitPlan("normal", "investment");
+    const hardInvest = getProductAiWaitPlan("hard", "investment");
+    assert.equal(easyInvest.thinking, undefined);
+    assert.equal(easyInvest.worstCaseMs, 37_000);
+    assert.equal(normalInvest.worstCaseMs, 54_000);
+    assert.equal(hardInvest.worstCaseMs, 69_000);
+    assert.equal(
+      (normalInvest.thinking?.timeoutMs ?? 0) +
+        normalInvest.fast.timeoutMs +
+        (normalInvest.fast.retryTimeoutMs ?? 0),
+      54_000
+    );
+    assert.equal(
+      (hardInvest.thinking?.timeoutMs ?? 0) +
+        hardInvest.fast.timeoutMs +
+        (hardInvest.fast.retryTimeoutMs ?? 0),
+      69_000
+    );
+
+    const easyAuction = getProductAiWaitPlan("easy", "auction");
+    const normalAuction = getProductAiWaitPlan("normal", "auction");
+    const hardAuction = getProductAiWaitPlan("hard", "auction");
+    assert.equal(easyAuction.worstCaseMs, 20_000);
+    assert.equal(normalAuction.worstCaseMs, 20_000);
+    assert.equal(hardAuction.worstCaseMs, 26_000);
+    assert.equal(
+      (hardAuction.thinking?.timeoutMs ?? 0) + hardAuction.fast.timeoutMs,
+      26_000
+    );
+
+    // 首字 / 卡住阈值：休闲 < 标准 < 困难
+    assert.ok(easyInvest.firstTokenTimeoutMs < normalInvest.firstTokenTimeoutMs);
+    assert.ok(normalInvest.firstTokenTimeoutMs < hardInvest.firstTokenTimeoutMs);
+    assert.ok(easyInvest.idleTimeoutMs < normalInvest.idleTimeoutMs);
+    assert.ok(normalInvest.idleTimeoutMs < hardInvest.idleTimeoutMs);
+  } finally {
+    if (prevInvestThink === undefined) delete process.env.AI_INVEST_THINKING;
+    else process.env.AI_INVEST_THINKING = prevInvestThink;
+  }
+});
+
 test("AI difficulty gaps separate thinking budget, memory window, and prompt coaching", () => {
   const prevInvestThink = process.env.AI_INVEST_THINKING;
   delete process.env.AI_INVEST_THINKING;
@@ -1106,8 +1153,9 @@ test("AI difficulty gaps separate thinking budget, memory window, and prompt coa
 
     const normalAuction = getProductAiThinkingOptions("normal", "auction");
     const hardAuction = getProductAiThinkingOptions("hard", "auction");
-    assert.ok(normalAuction && hardAuction);
-    assert.ok(hardAuction.thinkingBudget > normalAuction.thinkingBudget);
+    // 按 A3 分档：标准难度的出价走快通道（12s + 8s），只有困难保留 18s 思考
+    assert.equal(normalAuction, undefined);
+    assert.ok(hardAuction);
   } finally {
     if (prevInvestThink === undefined) delete process.env.AI_INVEST_THINKING;
     else process.env.AI_INVEST_THINKING = prevInvestThink;

@@ -10,6 +10,18 @@ import {
   resolveRuleAgentConfig,
   resolveRuleAgentConfigMeta,
 } from "./ruleAgent.js";
+import {
+  findCodeLikeTerms,
+  humanizeRuleAgentReply,
+  replaceRuleAgentTerms,
+} from "./ruleAgentTerminology.js";
+import {
+  RULE_AGENT_CRISIS_REPLY,
+  RULE_AGENT_INJECTION_REPLY,
+  RULE_AGENT_PII_REPLY,
+  RULE_AGENT_TAMPERING_REPLY,
+  RULE_AGENT_UNSAFE_REPLY,
+} from "../ai/agentGuardrails.js";
 
 const ENV_KEYS = [
   "RULE_AGENT_API_KEY",
@@ -157,4 +169,50 @@ test("extractFollowUpsFromReply 拆分末尾推荐问法且不误伤正文规则
   const kbFiles = listRuleAgentKnowledgeFiles();
   assert.equal(kbFiles.length, 10);
   assert.ok(kbFiles.every((f) => f.exists));
+});
+
+test("出口兜底把代码字段改写成中文，并去掉代码块与反引号", () => {
+  const raw = [
+    "短期项目超过 `maxEnergy`（投入上限）后要扣 `overInvestPenalty`。",
+    "```ts",
+    "const maxEnergy = 12;",
+    "```",
+    "道具 buff_insurance 见 data_projects.md。",
+  ].join("\n");
+  const text = humanizeRuleAgentReply(raw, { onCodeLike: () => {} });
+  assert.equal(text.includes("maxEnergy"), false);
+  assert.equal(text.includes("overInvestPenalty"), false);
+  assert.equal(text.includes("buff_insurance"), false);
+  assert.equal(text.includes("data_projects.md"), false);
+  assert.equal(text.includes("```"), false);
+  assert.equal(text.includes("`"), false);
+  assert.match(text, /投入上限/);
+  assert.match(text, /超额投资罚/);
+  assert.match(text, /保险/);
+  assert.match(text, /项目卡数据/);
+});
+
+test("词表之外的疑似代码只记录、不改写", () => {
+  const leaked: string[] = [];
+  const text = humanizeRuleAgentReply("这里有个 unknownField 没进词表。", {
+    onCodeLike: (tokens) => leaked.push(...tokens),
+  });
+  assert.deepEqual(leaked, ["unknownField"]);
+  assert.match(text, /unknownField/);
+  assert.deepEqual(findCodeLikeTerms("已是中文，没有字段"), []);
+});
+
+test("固定回复里不得出现驼峰 / 下划线代码字段", () => {
+  const fixed = [
+    RULE_AGENT_CRISIS_REPLY,
+    RULE_AGENT_INJECTION_REPLY,
+    RULE_AGENT_TAMPERING_REPLY,
+    RULE_AGENT_PII_REPLY,
+    RULE_AGENT_UNSAFE_REPLY,
+    matchRuleAgentGreeting("你好") ?? "",
+    matchRuleAgentGreeting("谢谢") ?? "",
+  ];
+  for (const reply of fixed) {
+    assert.deepEqual(findCodeLikeTerms(replaceRuleAgentTerms(reply)), [], reply);
+  }
 });

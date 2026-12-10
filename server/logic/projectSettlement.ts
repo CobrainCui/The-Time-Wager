@@ -486,6 +486,8 @@ export function settleOneProject(
           const g = result.playerGains[p.id] || zeroGain();
           g.base -= historyGain;
           g.total -= historyGain;
+          // 单独记一笔「扣回前几轮收益」，结算页才能把它和普通基础回报分开显示
+          g.clawback = (g.clawback ?? 0) - historyGain;
           result.playerGains[p.id] = g;
         }
       });
@@ -618,6 +620,8 @@ export function settleOneProject(
                     const g = result.playerGains[player.id] || zeroGain();
                     g.rank += penaltyEach;
                     g.total += penaltyEach;
+                    // 单独记一笔「超额投资罚」，结算页才能按名目拆开
+                    g.penalty = (g.penalty ?? 0) + penaltyEach;
                     result.playerGains[player.id] = g;
 
                     project.totalPayout += penaltyEach;

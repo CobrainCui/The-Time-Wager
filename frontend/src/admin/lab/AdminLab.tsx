@@ -311,11 +311,11 @@ export const AdminLab: React.FC<Props> = ({ onBack, onSpectateLabRoom, onOpenSes
   const applyDefaultSixVendorModels = () => {
     const defaults = config?.defaultSeatModels ?? [
       "deepseek-ai/DeepSeek-V4.1-Flash",
-      "Qwen/Qwen3.8-27B",
-      "zai-org/GLM-5.3",
-      "moonshotai/Kimi-K2.7-Code",
-      "tencent/Hy4-preview",
+      "Qwen/Qwen3.6-35B-A3B",
+      "zai-org/GLM-5.2",
+      "Pro/moonshotai/Kimi-K2.6",
       "meituan-longcat/LongCat-2.0",
+      "inclusionAI/Ling-flash-2.0",
     ];
     setPerSeatMode(true);
     setSeatModels(defaults.slice(0, 6));

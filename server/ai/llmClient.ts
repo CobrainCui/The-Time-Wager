@@ -61,6 +61,10 @@ export interface AiLlmOptions {
   timeoutMs?: number;
   maxRetries?: number;
   maxOutputTokens?: number;
+  /** 首字超时：发出请求后多久还没收到第一段内容（含思考内容）就掐断重试 */
+  firstTokenTimeoutMs?: number;
+  /** 中途卡住：已经在吐字，但连续多久没有新内容就掐断重试 */
+  idleTimeoutMs?: number;
   /** 指定模型配置（按 AI 座位）；不传则使用共享配置 */
   config?: AiModelConfig | null;
   /** 用于日志；不要包含敏感信息 */
@@ -282,6 +286,8 @@ async function requestOnce(
     reasoningEffort?: AiLlmOptions["reasoningEffort"];
     omitSiliconFlowThinkingParams?: boolean;
     externalSignal?: AbortSignal;
+    firstTokenTimeoutMs?: number;
+    idleTimeoutMs?: number;
   }
 ): Promise<{ raw: string; rawThinking?: string; usage?: AiLlmUsage }> {
   const startedAt = Date.now();
@@ -354,7 +360,24 @@ async function requestOnce(
   };
 
   if (useStreaming) {
+    // 早发现：首字迟迟不来 / 吐字中途卡住时立刻掐断，交给上层马上重试，不干等到总超时。
+    let stallError: Error | null = null;
+    let watchdog: NodeJS.Timeout | undefined;
+    const armWatchdog = (ms: number | undefined, message: string) => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = undefined;
+      if (!ms || ms <= 0) return;
+      watchdog = setTimeout(() => {
+        stallError = new Error(message);
+        controller.abort();
+      }, ms);
+    };
+
     const consumeStream = async (): Promise<{ raw: string; rawThinking?: string; usage?: AiLlmUsage }> => {
+      armWatchdog(
+        options.firstTokenTimeoutMs,
+        `first token timeout ${options.firstTokenTimeoutMs}ms`
+      );
       const stream = (await getClient(cfg).chat.completions.create(
         {
           ...baseBody,
@@ -375,6 +398,10 @@ async function requestOnce(
         if (reasoningPiece) rawThinking += reasoningPiece;
         const piece = delta?.content ?? "";
         if (piece) raw += piece;
+        // 收到任意内容（含思考）就重置「中途卡住」计时
+        if (reasoningPiece || piece) {
+          armWatchdog(options.idleTimeoutMs, `stream idle timeout ${options.idleTimeoutMs}ms`);
+        }
         if (chunk.usage) {
           usage = {
             promptTokens: chunk.usage.prompt_tokens ?? 0,
@@ -383,6 +410,8 @@ async function requestOnce(
           };
         }
       }
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = undefined;
       const extracted = extractThinkTags(raw);
       const cleanRaw = extracted.content || raw;
       const combinedThinking = [rawThinking.trim(), extracted.think].filter(Boolean).join("\n\n").trim();
@@ -391,7 +420,12 @@ async function requestOnce(
     };
     try {
       return await Promise.race([consumeStream(), timeout]);
+    } catch (error) {
+      // 掐断由早发现触发时，抛出具名错误，让上层按「可重试」处理并在进度里显示「已重新发起」
+      if (stallError) throw stallError;
+      throw error;
     } finally {
+      if (watchdog) clearTimeout(watchdog);
       cleanupHooks();
     }
   }
@@ -495,6 +529,8 @@ export async function askAiJson(
         reasoningEffort,
         omitSiliconFlowThinkingParams,
         externalSignal: options.signal,
+        firstTokenTimeoutMs: options.firstTokenTimeoutMs,
+        idleTimeoutMs: options.idleTimeoutMs,
       });
       const data = parseJson(raw);
       if (data == null) {

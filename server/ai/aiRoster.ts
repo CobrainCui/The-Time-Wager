@@ -67,7 +67,12 @@ function aiModelLabelForPlayer(slot: number, modelOverride?: string): string {
   return cfg ? `${cfg.provider}:${cfg.model}` : "未配置模型";
 }
 
-function resolveRequestedModelOverride(slot: number, options: AddAiOptions): string | undefined {
+/**
+ * 计算「这个座位实际会用哪个模型覆盖」：
+ * 共享硅基流动 Key 时按座位轮换默认阵容（保证 5 个 AI 来自不同厂商），
+ * 否则用座位自己的配置。导出给自检脚本复用，避免脚本与真实分配逻辑脱节。
+ */
+export function resolveRequestedModelOverride(slot: number, options: AddAiOptions): string | undefined {
   const explicit = options.model?.trim();
   if (explicit) return explicit.slice(0, 120);
   if (options.diverseModels === false) return undefined;

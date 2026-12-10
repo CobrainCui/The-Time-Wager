@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   OfficialMessageActionType,
@@ -96,6 +96,63 @@ export const OfficialInboxTrigger: React.FC<{
   );
 };
 
+/**
+ * 顶部紧急横幅的正文：放不下时自动左右滚动（来回），
+ * 而不是用省略号把内容永久截断——紧急通知一次性必须能看全。
+ * 鼠标悬停暂停，方便读；系统开启「减少动态效果」时自动改为换行显示。
+ */
+const ScrollingBannerText: React.FC<{ text: string }> = ({ text }) => {
+  const viewportRef = useRef<HTMLSpanElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
+  const [marquee, setMarquee] = useState<{ distance: number; duration: number } | null>(null);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const el = textRef.current;
+    if (!viewport || !el) return;
+    const measure = () => {
+      // 文本层是 inline-block（宽度=内容宽度），视口层负责裁剪，
+      // 这样 transform 平移的是整行文字，而不是被裁过的盒子。
+      const overflow = Math.round(el.getBoundingClientRect().width - viewport.clientWidth);
+      if (overflow > 6) {
+        const distance = overflow + 4;
+        // 约 55px/s 的匀速；超长公告封顶 26 秒，免得等太久
+        const duration = Math.max(7, Math.min(26, Math.round((distance + viewport.clientWidth) / 55)));
+        setMarquee({ distance, duration });
+      } else {
+        setMarquee(null);
+      }
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(viewport);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [text]);
+
+  return (
+    <span className="official-urgent-banner__text-viewport" ref={viewportRef}>
+      <span
+        ref={textRef}
+        className={`official-urgent-banner__text${marquee ? " is-marquee" : ""}`}
+        style={
+          marquee
+            ? ({
+                "--marquee-distance": `-${marquee.distance}px`,
+                "--marquee-duration": `${marquee.duration}s`,
+              } as React.CSSProperties)
+            : undefined
+        }
+      >
+        {text}
+      </span>
+    </span>
+  );
+};
+
 export const OfficialUrgentBanner: React.FC<{
   banners: PlayerOfficialMessage[];
   inGame: boolean;
@@ -140,7 +197,7 @@ export const OfficialUrgentBanner: React.FC<{
           {badge.label}
         </span>
         <strong className="official-urgent-banner__title">{current.title}</strong>
-        <span className="official-urgent-banner__text">{current.content}</span>
+        <ScrollingBannerText text={current.content} />
         {remaining && <span className="official-urgent-banner__ttl">{remaining}</span>}
       </div>
 

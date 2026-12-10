@@ -1,6 +1,13 @@
 import type { Server } from "socket.io";
 import { randomBytes } from "node:crypto";
-import type { ChatGroup, GameState, LotteryVisibility, Player, ProductAiDecision } from "../state/gameState.js";
+import type {
+  AiTurnStatus,
+  ChatGroup,
+  GameState,
+  LotteryVisibility,
+  Player,
+  ProductAiDecision,
+} from "../state/gameState.js";
 import { getCommunityNamer } from "../state/gameState.js";
 import { AI_BOT_ENABLED, AI_SAFETY_ENABLED } from "../config/features.js";
 import { GROUP_CHAT_ENABLED } from "../config/playerChatFeatures.js";
@@ -29,7 +36,7 @@ import {
   buildGroupWelcomePrompt,
   buildOpeningChatPrompt,
 } from "./aiPrompt.js";
-import { askAiJson, type AiLlmResult } from "./llmClient.js";
+import { askAiJson, type AiLlmResult, type AiLlmUsage } from "./llmClient.js";
 import {
   buildFallbackInvestmentPlan,
   chooseAuctionAction,
@@ -371,17 +378,29 @@ function setAiTurnStatus(
   game: GameState,
   ai: Player,
   status: "thinking" | "idle",
-  io: Server | null
+  io: Server | null,
+  patch: Partial<Pick<AiTurnStatus, "stage" | "maxWaitMs" | "attempt">> = {}
 ): void {
   if (!game.aiTurnStatuses) game.aiTurnStatuses = {};
+  const previous = game.aiTurnStatuses[ai.id];
   if (status === "idle") {
-    if (!(ai.id in game.aiTurnStatuses)) return;
-    delete game.aiTurnStatuses[ai.id];
+    if (!previous) return;
+    // 保留一条「已提交」记录到本阶段结束，进度组件才能显示 ✓ 与「已按保守方案提交」
+    game.aiTurnStatuses[ai.id] = {
+      ...previous,
+      state: "idle",
+      updatedAt: now(),
+      stage: patch.stage ?? "submitted",
+    };
   } else {
     game.aiTurnStatuses[ai.id] = {
       state: "thinking",
       phase: game.phase,
       updatedAt: now(),
+      startedAt: previous?.startedAt ?? now(),
+      stage: patch.stage ?? previous?.stage ?? "thinking",
+      ...(patch.maxWaitMs != null ? { maxWaitMs: patch.maxWaitMs } : previous?.maxWaitMs != null ? { maxWaitMs: previous.maxWaitMs } : {}),
+      ...(patch.attempt != null ? { attempt: patch.attempt } : previous?.attempt != null ? { attempt: previous.attempt } : {}),
     };
   }
   if (io) broadcastUpdate(io, game);
@@ -520,56 +539,122 @@ function syncSettlementMemories(game: GameState, ai: Player, state: AiRoomState)
   return mem.digest({ maxChars: 1800, maxPerRound: 8 });
 }
 
-export function getProductAiThinkingOptions(
+export type ProductAiWaitKind = "investment" | "auction";
+
+export interface ProductAiWaitPlan {
+  thinking?: {
+    thinkingBudget: number;
+    reasoningEffort: "minimal" | "low" | "medium" | "high";
+    timeoutMs: number;
+    maxOutputTokens: number;
+  };
+  /** 快速尝试：第一次用 timeoutMs；给了 retryTimeoutMs 就再加一次更短的尝试 */
+  fast: { timeoutMs: number; retryTimeoutMs?: number; maxOutputTokens: number };
+  /** 本难度最坏等待（毫秒），用于局中进度条显示上限 */
+  worstCaseMs: number;
+  firstTokenTimeoutMs: number;
+  idleTimeoutMs: number;
+}
+
+/**
+ * 分难度等待时长（依据 docs/AI模型调用延迟统计报告.md 的生产对局数据）。
+ * 休闲：投资 25+12=37s、出价 12+8=20s
+ * 标准：投资 30+12+12=54s、出价 12+8=20s
+ * 困难：投资 45+12+12=69s、出价 18+8=26s
+ */
+export function getProductAiWaitPlan(
   difficulty: AiDifficulty,
-  kind: "investment" | "auction"
-):
-  | {
-      thinkingBudget: number;
-      reasoningEffort: "minimal" | "low" | "medium" | "high";
-      timeoutMs: number;
-      maxOutputTokens: number;
-    }
-  | undefined {
+  kind: ProductAiWaitKind
+): ProductAiWaitPlan {
   const explicitInvestThink = (process.env.AI_INVEST_THINKING ?? "").trim().toLowerCase();
-  if (explicitInvestThink === "false") return undefined;
-  if (difficulty === "easy") return undefined;
+  const thinkingDisabled = explicitInvestThink === "false" || difficulty === "easy";
+  const early =
+    difficulty === "hard"
+      ? { firstTokenTimeoutMs: 12_000, idleTimeoutMs: 10_000 }
+      : difficulty === "normal"
+        ? { firstTokenTimeoutMs: 10_000, idleTimeoutMs: 8_000 }
+        : { firstTokenTimeoutMs: 8_000, idleTimeoutMs: 6_000 };
+
   if (kind === "auction") {
-    if (difficulty === "hard") {
+    if (difficulty === "hard" && !thinkingDisabled) {
       return {
-        thinkingBudget: 1024,
-        reasoningEffort: "medium",
-        timeoutMs: 14_000,
-        maxOutputTokens: 3_000,
+        thinking: {
+          thinkingBudget: 1024,
+          reasoningEffort: "medium",
+          timeoutMs: 18_000,
+          maxOutputTokens: 3_000,
+        },
+        fast: { timeoutMs: 8_000, maxOutputTokens: 2_400 },
+        worstCaseMs: 26_000,
+        ...early,
       };
     }
     return {
-      thinkingBudget: 384,
-      reasoningEffort: "low",
-      timeoutMs: 10_000,
-      maxOutputTokens: 2_400,
+      fast: { timeoutMs: 12_000, retryTimeoutMs: 8_000, maxOutputTokens: 2_400 },
+      worstCaseMs: 20_000,
+      ...early,
+    };
+  }
+
+  if (difficulty === "easy" || thinkingDisabled) {
+    return {
+      fast: { timeoutMs: 25_000, retryTimeoutMs: 12_000, maxOutputTokens: 3_000 },
+      worstCaseMs: 37_000,
+      ...early,
     };
   }
   if (difficulty === "hard") {
     return {
-      thinkingBudget: 2048,
-      reasoningEffort: "high",
-      timeoutMs: Math.min(35_000, Math.max(22_000, AI_CONFIG.decisionTimeoutMs)),
-      maxOutputTokens: 5_000,
+      thinking: {
+        thinkingBudget: 2048,
+        reasoningEffort: "high",
+        timeoutMs: 45_000,
+        maxOutputTokens: 5_000,
+      },
+      fast: { timeoutMs: 12_000, retryTimeoutMs: 12_000, maxOutputTokens: 3_000 },
+      worstCaseMs: 69_000,
+      ...early,
     };
   }
   return {
-    thinkingBudget: 896,
-    reasoningEffort: "low",
-    timeoutMs: Math.min(24_000, Math.max(15_000, AI_CONFIG.decisionTimeoutMs)),
-    maxOutputTokens: 4_096,
+    thinking: {
+      thinkingBudget: 896,
+      reasoningEffort: "low",
+      timeoutMs: 30_000,
+      maxOutputTokens: 4_096,
+    },
+    fast: { timeoutMs: 12_000, retryTimeoutMs: 12_000, maxOutputTokens: 3_000 },
+    worstCaseMs: 54_000,
+    ...early,
   };
 }
 
+/** 兼容旧调用：只取「是否开思考」的那一段。 */
+export function getProductAiThinkingOptions(
+  difficulty: AiDifficulty,
+  kind: "investment" | "auction"
+): ProductAiWaitPlan["thinking"] {
+  return getProductAiWaitPlan(difficulty, kind).thinking;
+}
+
 function isFastFallbackRetryable(error?: string): boolean {
-  return /timeout|timed out|aborted|empty response|terminated|connection error|JSON\s*解析失败|429|500|502|503|504|ECONNRESET|ETIMEDOUT|fetch failed|network|socket|hang up/i.test(
+  return /timeout|timed out|aborted|empty response|terminated|connection error|JSON\s*解析失败|429|500|502|503|504|ECONNRESET|ETIMEDOUT|fetch failed|network|socket|hang up|first token|stream idle/i.test(
     error ?? ""
   );
+}
+
+function mergeUsage(a?: AiLlmUsage, b?: AiLlmUsage): AiLlmUsage | undefined {
+  if (!a && !b) return undefined;
+  return {
+    promptTokens: (a?.promptTokens ?? 0) + (b?.promptTokens ?? 0),
+    completionTokens: (a?.completionTokens ?? 0) + (b?.completionTokens ?? 0),
+    totalTokens: (a?.totalTokens ?? 0) + (b?.totalTokens ?? 0),
+  };
+}
+
+export interface ProductAiFallbackCallbacks {
+  /** 每次尝试前通知上层（用于局中进度条显示「已重新发起」） */
+  onAttempt?: (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => void;
 }
 
 export async function askProductAiWithFallback(
@@ -587,66 +672,105 @@ export async function askProductAiWithFallback(
     };
     fast: {
       timeoutMs: number;
+      retryTimeoutMs?: number;
       maxRetries?: number;
       maxOutputTokens: number;
     };
+    firstTokenTimeoutMs?: number;
+    idleTimeoutMs?: number;
+    onAttempt?: ProductAiFallbackCallbacks["onAttempt"];
   },
   llmCaller: typeof askAiJson = askAiJson
 ): Promise<AiLlmResult> {
-  if (!options.thinking) {
-    return llmCaller(system, user, {
-      config: options.config,
-      label: options.label,
-      disableThinking: true,
-      timeoutMs: options.fast.timeoutMs,
-      maxRetries: options.fast.maxRetries ?? 1,
-      maxOutputTokens: options.fast.maxOutputTokens,
-      signal: options.signal,
+  const early = {
+    firstTokenTimeoutMs: options.firstTokenTimeoutMs,
+    idleTimeoutMs: options.idleTimeoutMs,
+  };
+  let totalUsage: AiLlmUsage | undefined;
+  let totalLatency = 0;
+  let totalRawThinking = "";
+  const collect = (result: AiLlmResult): AiLlmResult => {
+    totalUsage = mergeUsage(totalUsage, result.usage);
+    totalLatency += result.latencyMs ?? 0;
+    if (result.rawThinking) {
+      totalRawThinking = totalRawThinking ? `${totalRawThinking}\n\n${result.rawThinking}` : result.rawThinking;
+    }
+    return result;
+  };
+  const finalize = (result: AiLlmResult): AiLlmResult => ({
+    ...result,
+    usage: totalUsage,
+    latencyMs: totalLatency,
+    ...(totalRawThinking ? { rawThinking: totalRawThinking } : {}),
+  });
+
+  /** 快速通道：第一次用 fast.timeoutMs；配置了 retryTimeoutMs 就再补一次更短的尝试。 */
+  const runFast = async (userPrompt: string, reason?: string): Promise<AiLlmResult> => {
+    const attemptTimeouts = options.fast.retryTimeoutMs
+      ? [options.fast.timeoutMs, options.fast.retryTimeoutMs]
+      : [options.fast.timeoutMs];
+    let prompt = userPrompt;
+    let last: AiLlmResult;
+    for (let i = 0; i < attemptTimeouts.length; i++) {
+      if (options.signal?.aborted) break;
+      options.onAttempt?.({ attempt: i + 1, phase: "fast", reason });
+      last = collect(
+        await llmCaller(system, prompt, {
+          config: options.config,
+          label: i === 0 ? `${options.label}-fast` : `${options.label}-fast2`,
+          disableThinking: true,
+          timeoutMs: attemptTimeouts[i],
+          // 显式给了 retryTimeoutMs 时由本函数自己控制尝试次数
+          maxRetries: options.fast.retryTimeoutMs ? 0 : (options.fast.maxRetries ?? 1),
+          maxOutputTokens: options.fast.maxOutputTokens,
+          signal: options.signal,
+          ...early,
+        })
+      );
+      if (last.ok && last.data) return finalize(last);
+      if (options.signal?.aborted) return finalize(last);
+      if (!isFastFallbackRetryable(last.error)) return finalize(last);
+      if (/JSON\s*解析失败/i.test(last.error ?? "")) {
+        prompt = `${userPrompt}\n\n注意：上一次回复不是完整合法的 JSON，请务必只输出一个完整的 JSON 对象（不要多余文字、不要在字符串中直接换行）。`;
+      }
+    }
+    return finalize(last! ?? {
+      ok: false,
+      data: null,
+      raw: "",
+      latencyMs: 0,
+      error: "aborted",
     });
+  };
+
+  if (!options.thinking) {
+    return runFast(user);
   }
 
-  const first = await llmCaller(system, user, {
-    config: options.config,
-    label: options.label,
-    disableThinking: false,
-    thinkingBudget: options.thinking.thinkingBudget,
-    reasoningEffort: options.thinking.reasoningEffort ?? "low",
-    timeoutMs: options.thinking.timeoutMs,
-    maxRetries: 0,
-    maxOutputTokens: options.thinking.maxOutputTokens,
-    signal: options.signal,
-  });
-  if (first.ok && first.data) return first;
-  if (options.signal?.aborted) return first;
-  if (!isFastFallbackRetryable(first.error)) return first;
+  options.onAttempt?.({ attempt: 1, phase: "thinking" });
+  const first = collect(
+    await llmCaller(system, user, {
+      config: options.config,
+      label: options.label,
+      disableThinking: false,
+      thinkingBudget: options.thinking.thinkingBudget,
+      reasoningEffort: options.thinking.reasoningEffort ?? "low",
+      timeoutMs: options.thinking.timeoutMs,
+      maxRetries: 0,
+      maxOutputTokens: options.thinking.maxOutputTokens,
+      signal: options.signal,
+      ...early,
+    })
+  );
+  if (first.ok && first.data) return finalize(first);
+  if (options.signal?.aborted) return finalize(first);
+  if (!isFastFallbackRetryable(first.error)) return finalize(first);
 
   const fallbackUser = /JSON\s*解析失败/i.test(first.error ?? "")
     ? `${user}\n\n注意：上一次回复不是完整合法的 JSON，请务必只输出一个完整的 JSON 对象（不要多余文字、不要在字符串中直接换行）。`
     : user;
 
-  const fallback = await llmCaller(system, fallbackUser, {
-    config: options.config,
-    label: `${options.label}-fast`,
-    disableThinking: true,
-    timeoutMs: options.fast.timeoutMs,
-    maxRetries: options.fast.maxRetries ?? 1,
-    maxOutputTokens: options.fast.maxOutputTokens,
-    signal: options.signal,
-  });
-  const totalUsage =
-    first.usage || fallback.usage
-      ? {
-          promptTokens: (first.usage?.promptTokens ?? 0) + (fallback.usage?.promptTokens ?? 0),
-          completionTokens:
-            (first.usage?.completionTokens ?? 0) + (fallback.usage?.completionTokens ?? 0),
-          totalTokens: (first.usage?.totalTokens ?? 0) + (fallback.usage?.totalTokens ?? 0),
-        }
-      : undefined;
-  return {
-    ...fallback,
-    usage: totalUsage,
-    latencyMs: (first.latencyMs ?? 0) + (fallback.latencyMs ?? 0),
-  };
+  return runFast(fallbackUser, first.error);
 }
 
 function pausesOnAiFailure(game: GameState): boolean {
@@ -2264,7 +2388,8 @@ async function decideInvestmentPlan(
   game: GameState,
   ai: Player,
   profile: AiProfile,
-  state: AiRoomState
+  state: AiRoomState,
+  onAttempt?: (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => void
 ): Promise<{
   plan: AiInvestmentPlan | null;
   usedLlm: boolean;
@@ -2272,9 +2397,11 @@ async function decideInvestmentPlan(
   totalTokens?: number;
   latencyMs?: number;
   rawThinking?: string;
+  /** 是否按本地保守方案提交（前端显示「已按保守方案提交」） */
+  fallback?: boolean;
 }> {
   const modelConfig = modelConfigFor(ai);
-  const thinkingOptions = getProductAiThinkingOptions(profile.difficulty, "investment");
+  const waitPlan = getProductAiWaitPlan(profile.difficulty, "investment");
   if (!modelConfig) {
     if (pausesOnAiFailure(game)) {
       return { plan: null, usedLlm: false, failure: "该座位未配置可用模型" };
@@ -2286,12 +2413,11 @@ async function decideInvestmentPlan(
     const result = await askProductAiWithFallback(buildSystemPrompt(profile), investPrompt, {
       config: modelConfig,
       label: `invest-r${game.globalRound}`,
-      thinking: thinkingOptions,
-      fast: {
-        timeoutMs: Math.min(26_000, Math.max(20_000, AI_CONFIG.decisionTimeoutMs)),
-        maxRetries: 1,
-        maxOutputTokens: 3_000,
-      },
+      thinking: waitPlan.thinking,
+      fast: waitPlan.fast,
+      firstTokenTimeoutMs: waitPlan.firstTokenTimeoutMs,
+      idleTimeoutMs: waitPlan.idleTimeoutMs,
+      onAttempt,
     });
     if (result.ok && result.data) {
       markAiPreflightOk(ai);
@@ -2357,6 +2483,7 @@ async function decideInvestmentPlan(
           plan: sanitized,
           usedLlm: true,
           failure: "模型未分配精力，已用本地投资兜底",
+          fallback: true,
           totalTokens,
           latencyMs,
           rawThinking: result.rawThinking,
@@ -2373,6 +2500,7 @@ async function decideInvestmentPlan(
       plan: buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false }),
       usedLlm: false,
       failure: reason,
+      fallback: true,
       totalTokens: result.usage?.totalTokens,
       latencyMs: result.latencyMs,
     };
@@ -2385,6 +2513,7 @@ async function decideInvestmentPlan(
     plan: buildFallbackInvestmentPlan(game, ai, profile, { includeSocial: false }),
     usedLlm: false,
     failure: reason,
+    fallback: true,
   };
 }
 
@@ -2415,10 +2544,18 @@ async function runInvestmentTurn(
   }
 
   const hasModel = Boolean(modelConfigFor(ai));
-  if (hasModel) setAiTurnStatus(game, ai, "thinking", io);
+  const waitPlan = getProductAiWaitPlan(profile.difficulty, "investment");
+  let usedFallback = false;
+  if (hasModel) {
+    setAiTurnStatus(game, ai, "thinking", io, { maxWaitMs: waitPlan.worstCaseMs });
+  }
+  const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
+    if (!hasModel || info.phase !== "fast") return;
+    setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
+  };
   try {
     const snapSig = investmentContextSignature(game, ai);
-    let decision = await decideInvestmentPlan(game, ai, profile, state);
+    let decision = await decideInvestmentPlan(game, ai, profile, state, onAttempt);
     if (typeof game.gamePausedAt === "number") return false;
     if (!game.players.some((p) => p.id === ai.id)) return false;
 
@@ -2437,12 +2574,13 @@ async function runInvestmentTurn(
     ) {
       state.contextRefreshCount.set(ai.id, refreshes + 1);
       logDebug(`invest refresh ${ai.name}: context updated while thinking`);
-      const refreshed = await decideInvestmentPlan(game, ai, profile, state);
+      const refreshed = await decideInvestmentPlan(game, ai, profile, state, onAttempt);
       if (typeof game.gamePausedAt === "number") return false;
       if (refreshed.plan) decision = refreshed;
       if (!game.players.some((p) => p.id === ai.id)) return false;
     }
 
+    usedFallback = Boolean(decision.fallback);
     const { plan, usedLlm, failure, totalTokens, latencyMs, rawThinking } = decision;
     if (!plan) {
       state.forced.add(ai.id);
@@ -2515,7 +2653,7 @@ async function runInvestmentTurn(
     if (io) broadcastUpdate(io, game);
     return acted;
   } finally {
-    setAiTurnStatus(game, ai, "idle", io);
+    setAiTurnStatus(game, ai, "idle", io, { stage: usedFallback ? "fallback" : "submitted" });
   }
 }
 
@@ -2538,7 +2676,8 @@ async function decideAuctionPlan(
   ai: Player,
   profile: AiProfile,
   state: AiRoomState,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onAttempt?: (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => void
 ): Promise<{
   plan: AiAuctionPlan | null;
   usedLlm: boolean;
@@ -2546,8 +2685,10 @@ async function decideAuctionPlan(
   totalTokens?: number;
   latencyMs?: number;
   rawThinking?: string;
+  fallback?: boolean;
 }> {
   const modelConfig = modelConfigFor(ai);
+  const waitPlan = getProductAiWaitPlan(profile.difficulty, "auction");
   if (modelConfig && hasUsableBudget(state, ai, game)) {
     const observation = buildAiObservation(game, ai);
     const memDigest = syncSettlementMemories(game, ai, state);
@@ -2558,12 +2699,11 @@ async function decideAuctionPlan(
         config: modelConfig,
         label: `auction-e${game.currentEra}`,
         signal,
-        thinking: getProductAiThinkingOptions(profile.difficulty, "auction"),
-        fast: {
-          timeoutMs: 12_000,
-          maxRetries: 1,
-          maxOutputTokens: 2_048,
-        },
+        thinking: waitPlan.thinking,
+        fast: waitPlan.fast,
+        firstTokenTimeoutMs: waitPlan.firstTokenTimeoutMs,
+        idleTimeoutMs: waitPlan.idleTimeoutMs,
+        onAttempt,
       }
     );
     if (result.ok && result.data) {
@@ -2595,7 +2735,7 @@ async function decideAuctionPlan(
   if (AI_CONFIG.strictAgent) {
     return { plan: null, usedLlm: false, failure: "严格模式下不允许本地拍卖策略" };
   }
-  return { plan: chooseAuctionAction(game, ai, profile, 0), usedLlm: false };
+  return { plan: chooseAuctionAction(game, ai, profile, 0), usedLlm: false, fallback: true };
 }
 
 /** AI 抢了真人的最高价：像真人互相超越时一样提醒被超越的真人。 */
@@ -2664,14 +2804,20 @@ async function runAuctionTurn(
     }
 
     const hasModel = Boolean(modelConfigFor(ai));
+    const waitPlan = getProductAiWaitPlan(profile.difficulty, "auction");
     if (hasModel) {
-      setAiTurnStatus(game, ai, "thinking", io);
+      setAiTurnStatus(game, ai, "thinking", io, { maxWaitMs: waitPlan.worstCaseMs });
       await sleep(randomBetween(AI_CONFIG.auctionDelayMinMs, AI_CONFIG.auctionDelayMaxMs));
     } else {
       await politeDelay(0.4);
     }
 
     const lotSignal = getAuctionLotSignal(state, lotKey);
+    let usedFallback = false;
+    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
+      if (!hasModel || info.phase !== "fast") return;
+      setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
+    };
 
     try {
       if (typeof game.gamePausedAt === "number" || lotSignal.aborted || game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
@@ -2682,7 +2828,8 @@ async function runAuctionTurn(
       }
 
       const decisionSignature = auctionSignature(game);
-      const decided = await decideAuctionPlan(game, ai, profile, state, lotSignal);
+      const decided = await decideAuctionPlan(game, ai, profile, state, lotSignal, onAttempt);
+      usedFallback = Boolean(decided.fallback);
       if (typeof game.gamePausedAt === "number" || lotSignal.aborted || !game.players.some((p) => p.id === ai.id)) return false;
       if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
 
@@ -2823,7 +2970,7 @@ async function runAuctionTurn(
         return acted;
       });
     } finally {
-      setAiTurnStatus(game, ai, "idle", io);
+      setAiTurnStatus(game, ai, "idle", io, { stage: usedFallback ? "fallback" : "submitted" });
     }
   }
 }

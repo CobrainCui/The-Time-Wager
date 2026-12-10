@@ -9,6 +9,7 @@ import { GavelIcon } from "../components/icons/GavelIcon";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { socket } from "../socket";
 import { AutoHostCountdown } from "../components/AutoHostCountdown";
+import { AiTurnProgress } from "../components/AiTurnProgress";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InlineToast, useInlineToast } from "../components/InlineToast";
 import {
@@ -266,32 +267,15 @@ export const AuctionView: React.FC<Props> = ({
           </div>
         )}
 
-        {(() => {
-          const thinkingNames = Object.entries(game.aiTurnStatuses ?? {})
-            .filter(([, st]) => st.state === "thinking")
-            .map(([pid]) => game.players.find((p) => p.id === pid)?.name ?? pid);
-          if (thinkingNames.length === 0) return null;
-          return (
-            <div style={{ textAlign: "center", marginBottom: "0.75rem" }}>
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.35rem",
-                  padding: "0.25rem 0.75rem",
-                  borderRadius: "9999px",
-                  background: "rgba(234, 179, 8, 0.12)",
-                  border: "1px solid rgba(234, 179, 8, 0.35)",
-                  color: "#fde047",
-                  fontSize: uiRem(0.76),
-                  fontWeight: 600,
-                }}
-              >
-                ⏳ {thinkingNames.join("、")} 正在思考出价…
-              </span>
-            </div>
-          );
-        })()}
+        <div style={{ textAlign: "center", marginBottom: "0.75rem" }}>
+          <AiTurnProgress
+            statuses={game.aiTurnStatuses}
+            players={game.players}
+            serverNow={game.serverNow}
+            difficulty={game.aiDifficulty}
+            fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 26_000 : 20_000}
+          />
+        </div>
 
         {!showResultsRail && (
           <div style={{ marginBottom: compact ? "0.75rem" : "1.25rem" }}>

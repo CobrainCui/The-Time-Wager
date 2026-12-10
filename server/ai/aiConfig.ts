@@ -412,6 +412,18 @@ export const AI_CONFIG = {
   preflightTimeoutMs: envInt("AI_PREFLIGHT_TIMEOUT_MS", 20_000, 2_000),
   /** 连通性检测成功缓存时长；避免每次开局都重复消耗 token */
   preflightCacheMs: envInt("AI_PREFLIGHT_CACHE_MS", 5 * 60_000, 10_000),
+  /** 模型健康巡检：定时用极短 ping 巡检模型池，提前发现「模型下架 / 欠费」 */
+  get modelHealthEnabled(): boolean {
+    return envBool("AI_MODEL_HEALTH_ENABLED", true);
+  },
+  /** 巡检间隔（默认 30 分钟，最短 1 分钟） */
+  get modelHealthIntervalMs(): number {
+    return envInt("AI_MODEL_HEALTH_INTERVAL_MS", 30 * 60_000, 60_000);
+  },
+  /** 单次巡检请求超时 */
+  get modelHealthTimeoutMs(): number {
+    return envInt("AI_MODEL_HEALTH_TIMEOUT_MS", 10_000, 2_000);
+  },
   /** 连续失败达到该次数后停止自动重试，等待管理员处理 */
   maxConsecutiveFailures: envInt("AI_MAX_CONSECUTIVE_FAILURES", 2, 1),
   /** 采样温度；产品默认 0.7，实验版请用 agent-edition 的统一温度 */
