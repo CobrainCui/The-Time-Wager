@@ -28,7 +28,7 @@ import { buildAiObservation } from "./aiObservation.js";
 import {
   buildSystemPrompt,
   buildInvestmentPrompt,
-  buildAuctionPrompt,
+  buildAuctionCapPrompt,
   buildTransferDecisionPrompt,
   buildCommunityNamePrompt,
   buildDirectMessageReplyPrompt,
@@ -41,10 +41,12 @@ import {
   buildFallbackInvestmentPlan,
   chooseAuctionAction,
   chooseCommunityName,
+  normalizeAuctionCaps,
   decideIncomingTransfer,
   sanitizeInvestmentPlan,
 } from "./aiPolicy.js";
 import { tryAdvancePhase } from "../state/phaseController.js";
+import { buffCards } from "../data/game_data.js";
 import { togglePlayerReady, unlockSubmittedInvestment } from "../state/gameActions.js";
 import {
   applyInvestments,
@@ -55,6 +57,7 @@ import { useBuffCard, useForceBuyCard } from "../logic/buffLogic.js";
 import { purchaseCoffee } from "../logic/coffeeLogic.js";
 import {
   formatAuctionSoldMessage,
+  getAuctionCardIdsForGame,
   getLeadingBidOnFocus,
   getMinimumNextBid,
   placeAuctionBid,
@@ -106,6 +109,16 @@ interface AiLotState {
   doneSignature: string;
 }
 
+/** 开拍前预判的结果。key = 第几次全局轮次 + 时代，同一场拍卖只预判一次。 */
+interface AuctionCapState {
+  key: string;
+  status: "pending" | "ready" | "failed";
+  caps: Map<string, number>;
+  promise?: Promise<void>;
+  /** 非严格模式下本场是否已经等过一次预判（只等一次，之后不再逐口等待） */
+  waited?: boolean;
+}
+
 interface PendingDmBatch {
   notes: string[];
   firstAt: number;
@@ -127,6 +140,8 @@ interface AiRoomState {
   inFlight: Map<string, number>;
   forced: Set<string>;
   auction: Map<string, AiLotState>;
+  /** 开拍前预判：每个 AI 本场候选卡的最高出价上限（一场一次 LLM 调用） */
+  auctionCaps: Map<string, AuctionCapState>;
   buffRound: Map<string, number>;
   chatRound: Map<string, number>;
   groupChatRound: Map<string, number>;
@@ -235,6 +250,7 @@ function getRoomState(game: GameState): AiRoomState {
       inFlight: new Map(),
       forced: new Set(),
       auction: new Map(),
+      auctionCaps: new Map(),
       buffRound: new Map(),
       chatRound: new Map(),
       groupChatRound: new Map(),
@@ -283,6 +299,7 @@ function getRoomState(game: GameState): AiRoomState {
     state.lastAutoKickAt = 0;
     clearTimersInState(state);
     state.auction.clear();
+    state.auctionCaps.clear();
     state.forced.clear();
   }
 
@@ -326,6 +343,41 @@ export function hasAiTurnInFlight(roomId: string): boolean {
   const state = AI_ROOMS.get(roomId);
   if (!state) return false;
   return state.inFlight.size > 0 || state.reinvestingIds.size > 0;
+}
+
+/**
+ * 当前拍品上，所有 AI 是否都已经表态（放弃，或已按当前最新出价做完决策）。
+ * 只供自动主持在「无人出价」时提前结束本张；AI 拍卖关闭或本场没有 AI 时返回 false，走原有计时。
+ */
+export function allAiRepliedOnAuctionFocus(game: GameState): boolean {
+  if (!AI_CONFIG.auctionEnabled) return false;
+  if (game.phase !== "AUCTION" || !game.auctionFocusCardId) return false;
+  const ais = aiPlayers(game);
+  if (ais.length === 0) return false;
+  const state = AI_ROOMS.get(game.roomId);
+  if (!state) return false;
+  const lotKey = `${game.currentEra}:${game.auctionFocusCardId}`;
+  return everyAiRepliedOnLot(
+    ais.map((ai) => ai.id),
+    state.auction,
+    lotKey,
+    auctionSignature(game)
+  );
+}
+
+/** 纯判断：每个 AI 在 lotKey 这张拍品上是否已放弃，或已对当前 signature 做完决策。 */
+export function everyAiRepliedOnLot(
+  aiIds: string[],
+  lots: Map<string, { lotKey: string; passed: boolean; doneSignature: string }>,
+  lotKey: string,
+  signature: string
+): boolean {
+  if (aiIds.length === 0) return false;
+  return aiIds.every((id) => {
+    const lot = lots.get(id);
+    if (!lot || lot.lotKey !== lotKey) return false;
+    return lot.passed || lot.doneSignature === signature;
+  });
 }
 
 /** 对局恢复时把 AI 阶段计时与进行中请求时间往后平移，避免暂停期间被误判为超时 */
@@ -2666,27 +2718,96 @@ async function runInvestmentTurn(
   }
 }
 
-function normalizeAuctionPlan(raw: unknown): AiAuctionPlan | null {
-  if (!raw || typeof raw !== "object") return null;
-  const data = raw as Partial<AiAuctionPlan>;
-  const action = data.action;
-  if (action !== "bid" && action !== "pass" && action !== "force_buy") return null;
-  const amount = Number(data.amount);
-  if (action === "bid" && (!Number.isFinite(amount) || amount <= 0)) return null;
-  return {
-    action,
-    ...(action === "bid" ? { amount } : {}),
-    reasoning: typeof data.reasoning === "string" ? data.reasoning.slice(0, 200) : "",
-  };
+
+
+/** 非严格模式下，拍卖出价最多等预判结果这么久（毫秒）；超时则用本地规则兜底。 */
+const AUCTION_CAP_WAIT_MS = 3_000;
+
+/**
+ * 开拍前预判：每个 AI 每场拍卖只调一次模型，给出本轮候选卡的最高出价上限。
+ * 拍卖中按这些上限由本地规则出价，不再逐口等待模型，真人不用干等。
+ * 预判失败或未配置模型时记为 failed，拍卖中改用本地规则（严格模式下则判为跳过）。
+ */
+function ensureAuctionCaps(
+  game: GameState,
+  ai: Player,
+  profile: AiProfile,
+  state: AiRoomState
+): AuctionCapState {
+  const key = `${game.globalRound}:${game.currentEra}`;
+  const existing = state.auctionCaps.get(ai.id);
+  if (existing && existing.key === key) return existing;
+
+  const entry: AuctionCapState = { key, status: "pending", caps: new Map() };
+  state.auctionCaps.set(ai.id, entry);
+  const modelConfig = modelConfigFor(ai);
+  if (!modelConfig || !hasUsableBudget(state, ai, game)) {
+    entry.status = "failed";
+    return entry;
+  }
+
+  const cardIds = getAuctionCardIdsForGame(game);
+  const cards = cardIds.map((id) => {
+    const meta = buffCards.find((c) => c.id === id);
+    return {
+      id,
+      name: meta?.name ?? id,
+      description: meta?.description.replace(/\*\*/g, "").replace(/\n/g, "；") ?? "",
+    };
+  });
+  const observation = buildAiObservation(game, ai);
+  const memDigest = syncSettlementMemories(game, ai, state);
+  const waitPlan = getProductAiWaitPlan(profile.difficulty, "auction");
+
+  entry.promise = (async () => {
+    const result = await askProductAiWithFallback(
+      buildSystemPrompt(profile),
+      buildAuctionCapPrompt(observation, profile, cards, memDigest),
+      {
+        config: modelConfig,
+        label: `auction-cap-e${game.currentEra}`,
+        thinking: waitPlan.thinking,
+        fast: waitPlan.fast,
+        firstTokenTimeoutMs: waitPlan.firstTokenTimeoutMs,
+        idleTimeoutMs: waitPlan.idleTimeoutMs,
+      }
+    );
+    recordTokens(state, ai, result.usage?.totalTokens, game);
+    if (state.auctionCaps.get(ai.id) !== entry) return;
+    const caps = result.ok && result.data
+      ? normalizeAuctionCaps(result.data, cardIds, observation.me.availableWealth)
+      : new Map<string, number>();
+    if (caps.size === 0) {
+      entry.status = "failed";
+      const fallbackNote = AI_CONFIG.strictAgent ? "严格模式下本场跳过" : "本场改用本地规则";
+      logWarn(state, `${ai.name} 拍卖预判失败（${result.error ?? "返回不合法"}），${fallbackNote}`);
+      return;
+    }
+    entry.caps = caps;
+    entry.status = "ready";
+    markAiPreflightOk(ai);
+    const reasoning = String((result.data as { reasoning?: unknown }).reasoning ?? "").slice(0, 200);
+    recordAiDecision(game, ai, {
+      kind: "auction",
+      reasoning,
+      summary: `拍卖预判上限：${cards
+        .filter((c) => caps.has(c.id))
+        .map((c) => `${c.name} ${caps.get(c.id)}`)
+        .join("，")}`,
+      totalTokens: result.usage?.totalTokens,
+      latencyMs: result.latencyMs,
+    });
+  })().catch(() => {
+    entry.status = "failed";
+  });
+  return entry;
 }
 
 async function decideAuctionPlan(
   game: GameState,
   ai: Player,
   profile: AiProfile,
-  state: AiRoomState,
-  signal?: AbortSignal,
-  onAttempt?: (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => void
+  state: AiRoomState
 ): Promise<{
   plan: AiAuctionPlan | null;
   usedLlm: boolean;
@@ -2696,56 +2817,38 @@ async function decideAuctionPlan(
   rawThinking?: string;
   fallback?: boolean;
 }> {
-  const modelConfig = modelConfigFor(ai);
-  const waitPlan = getProductAiWaitPlan(profile.difficulty, "auction");
-  if (modelConfig && hasUsableBudget(state, ai, game)) {
-    const observation = buildAiObservation(game, ai);
-    const memDigest = syncSettlementMemories(game, ai, state);
-    const result = await askProductAiWithFallback(
-      buildSystemPrompt(profile),
-      buildAuctionPrompt(observation, profile, memDigest),
-      {
-        config: modelConfig,
-        label: `auction-e${game.currentEra}`,
-        signal,
-        thinking: waitPlan.thinking,
-        fast: waitPlan.fast,
-        firstTokenTimeoutMs: waitPlan.firstTokenTimeoutMs,
-        idleTimeoutMs: waitPlan.idleTimeoutMs,
-        onAttempt,
-      }
-    );
-    if (result.ok && result.data) {
-      const plan = normalizeAuctionPlan(result.data);
-      if (plan) {
-        markAiPreflightOk(ai);
-        recordTokens(state, ai, result.usage?.totalTokens, game);
-        return {
-          plan,
-          usedLlm: true,
-          totalTokens: result.usage?.totalTokens,
-          latencyMs: result.latencyMs,
-          rawThinking: result.rawThinking,
-        };
-      }
-      if (AI_CONFIG.strictAgent) {
-        return { plan: null, usedLlm: true, failure: "模型返回了不合法的拍卖动作" };
-      }
-    } else if (AI_CONFIG.strictAgent) {
-      return { plan: null, usedLlm: false, failure: result.error ?? "拍卖模型调用失败" };
+  const focus = game.auctionFocusCardId ?? "";
+  const entry = ensureAuctionCaps(game, ai, profile, state);
+  if (entry.status === "pending" && entry.promise) {
+    if (AI_CONFIG.strictAgent) {
+      await entry.promise;
+    } else if (!entry.waited) {
+      // 非严格模式：每场最多等 AUCTION_CAP_WAIT_MS，超时就用本地规则，不让真人久等
+      entry.waited = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        entry.promise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, AUCTION_CAP_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
     }
-  } else if (AI_CONFIG.strictAgent) {
+  }
+  const cap = entry.status === "ready" ? entry.caps.get(focus) : undefined;
+  if (cap !== undefined) {
+    return { plan: chooseAuctionAction(game, ai, profile, 0, cap), usedLlm: false };
+  }
+  if (AI_CONFIG.strictAgent) {
     return {
       plan: null,
       usedLlm: false,
-      failure: modelConfig ? "本局 token 预算已用尽" : "该座位未配置可用模型",
+      failure: entry.status === "failed" ? "拍卖预判失败" : "拍卖预判未覆盖本张拍品",
     };
-  }
-  if (AI_CONFIG.strictAgent) {
-    return { plan: null, usedLlm: false, failure: "严格模式下不允许本地拍卖策略" };
   }
   return { plan: chooseAuctionAction(game, ai, profile, 0), usedLlm: false, fallback: true };
 }
+
 
 /** AI 抢了真人的最高价：像真人互相超越时一样提醒被超越的真人。 */
 function notifyOutbidHuman(
@@ -2776,6 +2879,11 @@ function enqueueAuctionRoomStep<T>(roomId: string, fn: () => Promise<T>): Promis
   );
   return next;
 }
+
+/** 房间内 AI 相邻两次出价的最小间隔（毫秒），给真人留反应时间 */
+const AUCTION_AI_BID_GAP_MIN_MS = 500;
+const AUCTION_AI_BID_GAP_MAX_MS = 900;
+const lastAuctionAiActAt = new Map<string, number>();
 
 async function runAuctionTurn(
   game: GameState,
@@ -2812,22 +2920,11 @@ async function runAuctionTurn(
       return false;
     }
 
-    const hasModel = Boolean(modelConfigFor(ai));
-    const waitPlan = getProductAiWaitPlan(profile.difficulty, "auction");
-    if (hasModel) {
-      setAiTurnStatus(game, ai, "thinking", io, { maxWaitMs: waitPlan.worstCaseMs });
-      await sleep(randomBetween(AI_CONFIG.auctionDelayMinMs, AI_CONFIG.auctionDelayMaxMs));
-    } else {
-      await politeDelay(0.4);
-    }
+    // 出价已由开拍前预判的上限决定，这里只留一点人味儿的反应时间，不再显示「思考中」
+    await politeDelay(0.4);
 
     const lotSignal = getAuctionLotSignal(state, lotKey);
     let usedFallback = false;
-    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => {
-      if (!hasModel || info.phase !== "fast" || (info.attempt <= 1 && !info.reason)) return;
-      setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
-    };
-
     try {
       if (typeof game.gamePausedAt === "number" || lotSignal.aborted || game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
       const leadingNow = getLeadingBidOnFocus(game);
@@ -2837,7 +2934,7 @@ async function runAuctionTurn(
       }
 
       const decisionSignature = auctionSignature(game);
-      const decided = await decideAuctionPlan(game, ai, profile, state, lotSignal, onAttempt);
+      const decided = await decideAuctionPlan(game, ai, profile, state);
       usedFallback = Boolean(decided.fallback);
       if (typeof game.gamePausedAt === "number" || lotSignal.aborted || !game.players.some((p) => p.id === ai.id)) return false;
       if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
@@ -2871,6 +2968,13 @@ async function runAuctionTurn(
       }
       const plan = decided.plan;
       return await enqueueAuctionRoomStep(game.roomId, async () => {
+        // 同一房间的 AI 出价之间留出反应时间，避免真人刚看到一口价就被下一口盖住
+        if (plan.action === "bid" || plan.action === "force_buy") {
+          const lastAt = lastAuctionAiActAt.get(game.roomId) ?? 0;
+          const gapMs = randomBetween(AUCTION_AI_BID_GAP_MIN_MS, AUCTION_AI_BID_GAP_MAX_MS);
+          const wait = lastAt + gapMs - Date.now();
+          if (wait > 0) await sleep(wait);
+        }
         // 排队期间局面可能已变（落槌、换拍品、别人加价、对局暂停），这里按最新状态重新校验
         if (typeof game.gamePausedAt === "number" || lotSignal.aborted || !AI_ROOMS.has(game.roomId)) return false;
         if (game.phase !== "AUCTION" || game.auctionFocusCardId !== focus) return false;
@@ -2971,6 +3075,7 @@ async function runAuctionTurn(
           ai.id
         );
         if (acted) {
+          lastAuctionAiActAt.set(game.roomId, Date.now());
           syncAutoAuctionDeadline(game);
         }
         if (io && acted) {
@@ -3279,6 +3384,8 @@ function ensureAiProgressInner(game: GameState, io: Server | null): boolean {
   for (const ai of ais) {
     if (game.phase === "AUCTION") {
       if (!AI_CONFIG.auctionEnabled) continue;
+      // 开拍即预判（一场一次，幂等）：让模型在第一张卡开拍前就把上限算好
+      ensureAuctionCaps(game, ai, profileForPlayer(ai), state);
       if (isDone(game, ai, state)) continue;
       const startedAt = state.inFlight.get(ai.id);
       if (startedAt != null) {

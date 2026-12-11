@@ -1781,7 +1781,12 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .ai-turn-progress--dock {
-  margin: 0 auto;
+  margin: 0;
+  width: min(26rem, 100%);
+}
+
+.ai-turn-progress--inline {
+  margin: -0.5rem 0 1.25rem;
 }
 
 .ai-turn-progress-head {
@@ -6587,12 +6592,12 @@ html {
   justify-content: space-between;
   gap: 0.75rem;
   color: var(--color-text-primary);
-  font-size: 0.78rem;
+  font-size: 0.9rem;
   font-weight: 700;
 }
 .feedback-label-hint {
   color: var(--color-text-muted);
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -6659,7 +6664,7 @@ html {
   background: rgba(4, 6, 16, 0.4);
   color: var(--color-text-primary);
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: 0.98rem;
   line-height: 1.6;
   overflow-wrap: anywhere;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
@@ -6766,7 +6771,6 @@ html {
 
 /* 左侧栏底部工具按钮（反馈） */
 .player-help-activity-item--utility {
-  margin-top: auto;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-top: 0.55rem;
 }
@@ -7293,7 +7297,7 @@ html {
   border-radius: 0.55rem;
   background: rgba(255, 255, 255, 0.025);
   color: var(--color-text-secondary);
-  font-size: 0.73rem;
+  font-size: 0.86rem;
   line-height: 1.5;
 }
 .feedback-issue-context em {
@@ -7306,7 +7310,7 @@ html {
   border: none;
   padding: 0;
   color: var(--color-text-muted);
-  font-size: 0.74rem;
+  font-size: 0.84rem;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -8034,7 +8038,7 @@ html {
 }
 
 .status-bar {
-  padding-right: calc(16.2rem + env(safe-area-inset-right, 0px));
+  padding-right: calc(20rem + env(safe-area-inset-right, 0px));
 }
 
 @media (max-width: 767px) {
@@ -8045,7 +8049,7 @@ html {
 
 @media (max-height: 520px) and (min-width: 600px) {
   .status-bar {
-    padding-right: calc(9.2rem + env(safe-area-inset-right, 0px));
+    padding-right: calc(20rem + env(safe-area-inset-right, 0px));
   }
 }
 

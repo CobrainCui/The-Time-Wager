@@ -10,7 +10,7 @@ import {
   renameAiPlayer,
   setAiPlayerModel,
 } from "./aiRoster.js";
-import { buildFallbackInvestmentPlan, chooseAuctionAction, sanitizeInvestmentPlan } from "./aiPolicy.js";
+import { buildFallbackInvestmentPlan, chooseAuctionAction, normalizeAuctionCaps, sanitizeInvestmentPlan } from "./aiPolicy.js";
 import {
   askProductAiWithFallback,
   ensureAiProgress,
@@ -1294,4 +1294,53 @@ test("askProductAiWithFallback: first fast attempt carries no retry reason", asy
   assert.equal(seen[0].attempt, 1);
   assert.equal(seen[0].reason, undefined);
   assert.equal(seen[1].attempt, 2);
+});
+
+test("auction caps: 解析预判上限，丢弃非候选卡与非法值，并不超过可用财富", () => {
+  const caps = normalizeAuctionCaps(
+    {
+      cards: [
+        { cardId: "buff_gold", maxBid: 30.9 },
+        { cardId: "buff_lottery", maxBid: -5 },
+        { cardId: "buff_not_in_round", maxBid: 10 },
+        { cardId: "buff_slack", maxBid: "abc" },
+        { cardId: "buff_insurance", maxBid: 999 },
+      ],
+    },
+    ["buff_gold", "buff_lottery", "buff_insurance", "buff_slack"],
+    200
+  );
+  assert.equal(caps.get("buff_gold"), 30, "上限取整");
+  assert.equal(caps.has("buff_lottery"), false, "负数上限应丢弃");
+  assert.equal(caps.has("buff_not_in_round"), false, "非本轮候选卡应丢弃");
+  assert.equal(caps.has("buff_slack"), false, "非数字上限应丢弃");
+  assert.equal(caps.get("buff_insurance"), 200, "上限不超过可用财富");
+  assert.equal(normalizeAuctionCaps(null, ["buff_gold"], 100).size, 0);
+  assert.equal(normalizeAuctionCaps({ cards: "bad" }, ["buff_gold"], 100).size, 0);
+  const sloppy = normalizeAuctionCaps(
+    { cards: [{ cardId: "buff_gold", maxBid: null }, { cardId: "buff_lottery", maxBid: "" }, { cardId: "buff_slack", maxBid: true }] },
+    ["buff_gold", "buff_lottery", "buff_slack"],
+    100
+  );
+  assert.equal(sloppy.size, 0, "null / 空字符串 / 布尔值不能被当成 0 或 1");
+});
+
+test("auction cap: 预判上限决定是否出价，0 或低于下一口则放弃，出价不超过财富", () => {
+  const { game, ai } = makeGame();
+  game.phase = "AUCTION";
+  game.auctionFocusCardId = "buff_gold";
+  game.auctionBids = [];
+  ai.wealth = 100;
+  const profile = profileFor("涌机触发者", "hard");
+
+  assert.equal(chooseAuctionAction(game, ai, profile, 0, 0).action, "pass", "上限为 0 不拍");
+  assert.equal(chooseAuctionAction(game, ai, profile, 0, 3).action, "pass", "上限低于起拍价不拍");
+
+  const bid = chooseAuctionAction(game, ai, profile, 0, 40);
+  assert.equal(bid.action, "bid", "上限足够时出价");
+  assert.ok((bid.amount ?? 0) <= 100, "出价不超过可用财富");
+
+  const capped = chooseAuctionAction(game, ai, profile, 0, 9999);
+  assert.equal(capped.action, "bid");
+  assert.ok((capped.amount ?? 0) <= 100, "上限很大时仍不超过可用财富");
 });

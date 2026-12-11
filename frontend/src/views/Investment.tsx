@@ -10,6 +10,7 @@ import { useActionCountdown } from "../hooks/useActionCountdown";
 import { useFixedDockClearance } from "../hooks/useFixedDockClearance";
 import { useServerClockSkewRef } from "../hooks/useServerClockSkewRef";
 import { getRemainingMs } from "../utils/actionCountdown";
+import { isAiPlayer } from "../utils/isAiPlayer";
 import { LONG_CONTINUE_MIN_ENERGY, needsLongContinueWarn, sanitizeLongContribution } from "../config/longTermRules";
 import {
   resolveRankPlayerCountFromGame,
@@ -370,6 +371,17 @@ export const Investment: React.FC<Props> = ({
     !!game.investmentEndsAt &&
     me.ready &&
     getRemainingMs(game.investmentEndsAt, clockSkewRef.current, game.investmentTimerPausedAt) > 0;
+  // 全员锁定后的等待：仅当房间里只有你一个在线真人时，允许跳过等待直接结算
+  const onlyOneConnectedHuman = (() => {
+    const connectedHumans = game.players.filter((p) => p.connected && !isAiPlayer(p));
+    return connectedHumans.length === 1 && connectedHumans[0].id === me.id;
+  })();
+  const canShowSkipAllLockedGrace =
+    game.phase === "INVESTMENT" &&
+    game.autoHostEnabled &&
+    !!game.autoHostNextActionAt &&
+    me.ready;
+  const canSkipAllLockedGrace = canShowSkipAllLockedGrace && onlyOneConnectedHuman;
 
   const currentAllocated = Object.values(investments).reduce((a, b) => a + b, 0);
   const isSubmitted = me.ready && game.phase === "INVESTMENT";
@@ -546,7 +558,7 @@ export const Investment: React.FC<Props> = ({
     setConfirmModal({
       title: "确认锁定并提交投资？",
       message: game.autoHostEnabled
-        ? "锁定后倒计时结束前仍可解锁修改；全员锁定后约 4 秒自动进入结算。"
+        ? "锁定后倒计时结束前仍可解锁修改；全员锁定后约 3 秒自动进入结算。"
         : "锁定后倒计时结束前仍可解锁修改；本轮在倒计时结束后进入结算。",
       confirmText: "确认锁定提交",
       onConfirm: () => {
@@ -957,6 +969,18 @@ export const Investment: React.FC<Props> = ({
           )}
         </div>
 
+        {/* AI 等待进度：真人未锁定时放在标题下方；真人锁定后移到底部遮挡栏（见下方 dock） */}
+        {!formLocked && (
+          <AiTurnProgress
+            statuses={game.aiTurnStatuses}
+            players={game.players}
+            serverNow={game.serverNow}
+            difficulty={game.aiDifficulty}
+            fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 69_000 : game.aiDifficulty === "easy" ? 37_000 : 54_000}
+            className="ai-turn-progress--inline"
+          />
+        )}
+
         {/* 项目网格 */}
         <div className="player-responsive-grid investment-project-grid" style={{ marginBottom: "2rem" }}>
           {game.activeProjects.map((proj) => (
@@ -1013,14 +1037,6 @@ export const Investment: React.FC<Props> = ({
             zIndex: 50,
           }}
         >
-          <AiTurnProgress
-            statuses={game.aiTurnStatuses}
-            players={game.players}
-            serverNow={game.serverNow}
-            difficulty={game.aiDifficulty}
-            fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 69_000 : game.aiDifficulty === "easy" ? 37_000 : 54_000}
-            className="ai-turn-progress--dock"
-          />
           {game.autoHostEnabled && game.autoHostNextActionAt && (
             <AutoHostCountdown
               at={game.autoHostNextActionAt}
@@ -1033,10 +1049,32 @@ export const Investment: React.FC<Props> = ({
             <div
               style={{
                 display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "center",
+                alignItems: "center",
+                gap: "1rem",
+                width: "fit-content",
+                maxWidth: "100%",
+                margin: "0 auto",
+              }}
+            >
+              <AiTurnProgress
+                statuses={game.aiTurnStatuses}
+                players={game.players}
+                serverNow={game.serverNow}
+                difficulty={game.aiDifficulty}
+                fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 69_000 : game.aiDifficulty === "easy" ? 37_000 : 54_000}
+                className="ai-turn-progress--dock"
+              />
+            <div
+              style={{
+                display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
                 gap: "0.65rem",
                 padding: "0.75rem 1.5rem",
+                maxWidth: "28rem",
+                textAlign: "center",
               }}
             >
               <div
@@ -1101,6 +1139,25 @@ export const Investment: React.FC<Props> = ({
                   解锁并修改
                 </button>
               )}
+              {canShowSkipAllLockedGrace && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.25rem" }}>
+                  <button
+                    type="button"
+                    className="btn btn-gold btn-sm"
+                    disabled={!canSkipAllLockedGrace}
+                    onClick={() => socket.emit("playerSkipAllLockedGrace")}
+                    style={canSkipAllLockedGrace ? undefined : { opacity: 0.45, cursor: "not-allowed", filter: "grayscale(1)" }}
+                  >
+                    跳过等待，直接结算
+                  </button>
+                  {!canSkipAllLockedGrace && (
+                    <span style={{ fontSize: uiRem(0.7), color: "var(--color-text-muted)" }}>
+                      多人在线时不可跳过（仅一位真人在线时可用）
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
             </div>
           ) : (
             <button

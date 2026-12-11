@@ -426,6 +426,35 @@ export function buildAuctionPrompt(
   ].join("\n");
 }
 
+/**
+ * 拍卖预判提示词：开拍前一次性给出本轮各候选卡的最高出价上限。
+ * 拍卖中不再逐口询问模型，而是按这里的上限由本地规则出价。
+ */
+export function buildAuctionCapPrompt(
+  obs: AiObservation,
+  profile: AiProfile,
+  cards: Array<{ id: string; name: string; description: string }>,
+  memoryDigest?: string
+): string {
+  const roundsLeftAfterAuction = Math.max(0, 8 - (obs.era - 1) * 2);
+  return [
+    `即将开始第 ${obs.era - 1} 场拍卖会（进第 ${obs.era} 时代，之后还剩 ${roundsLeftAfterAuction} 轮）。`,
+    `你的可用财富：${obs.me.availableWealth}（排名 第${obs.me.rank}）｜ 手牌：${obs.me.inventoryDetails.map((c) => c.name).join("、") || "无"}`,
+    "",
+    "本场候选拍品：",
+    ...cards.map((c) => `- ${c.name}（${c.id}）：${c.description}`),
+    "",
+    memoryBlock(memoryDigest),
+    "## 全局观察",
+    compactObservationBlock({ ...obs, auction: null }),
+    "",
+    "规则：这是开拍前的一次性预判。每张卡给出你愿意付出的最高价 maxBid（整数）；0 表示本场不拍这张。",
+    `maxBid 不要超过你的可用财富 ${obs.me.availableWealth}。拍卖中会按你给的上限自动出价，你之后不会再看到逐口询问。`,
+    `风格：${profile.difficulty === "easy" ? "休闲，保守随缘" : "按你的性格估价，别无脑抬满"}。`,
+    `只输出 JSON：{"reasoning":"1句总体判断","cards":[{"cardId":"候选卡ID","maxBid":整数},...]}，必须覆盖全部候选卡。`,
+  ].join("\n");
+}
+
 export function buildCommunityNamePrompt(obs: AiObservation): string {
   return [
     `终局时刻：你是最终首富（财富 ${obs.me.wealth}），请为本局社区命名。`,

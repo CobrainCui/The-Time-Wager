@@ -97,7 +97,7 @@ import { rooms, customImagesVersions, customEraImagesVersions, customBuffImagesV
 import { sanitizeCommunityName } from "../state/communityLeaderboard.js";
 import { finalizeCommunityName } from "../state/communityNaming.js";
 import { ensureAiSeatsFilled, startGameNow, resolveSeatTarget, MAX_SEATS, MIN_PLAYERS_TO_START } from "../state/gameStart.js";
-import { armAutoHostStart, resetAutoHostState, syncAutoAuctionDeadline } from "../host/autoHost.js";
+import { armAutoHostStart, resetAutoHostState, skipAllLockedGrace, syncAutoAuctionDeadline } from "../host/autoHost.js";
 import { ensureProjectsDrawnForEra } from "../state/gameEra.js";
 import { applyRoundEnergy, syncEnergyAfterRosterChange } from "../logic/energySchedule.js";
 import { useBuffCard, useForceBuyCard, ackSlackHit, FORCE_BUY_CARD_ID } from "../logic/buffLogic.js";
@@ -4404,6 +4404,19 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
     wakeAiOpeningWindowIfHumansReady(game, io);
     tryAdvancePhase(game);
     broadcastUpdate(io, game);
+  });
+
+  socket.on("playerSkipAllLockedGrace", () => {
+    const roomId = getRoomId(socket);
+    if (!roomId || !rooms[roomId]) return;
+    const game = rooms[roomId];
+    if (rejectIfGamePaused(socket, game)) return;
+    const player = game.players.find((p) => p.socketId === socket.id);
+    if (!player) return;
+    const result = skipAllLockedGrace(game, player.id, io);
+    if (!result.ok) {
+      socket.emit("error", result.reason);
+    }
   });
 
   socket.on("unlockOwnInvestment", () => {

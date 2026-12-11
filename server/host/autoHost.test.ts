@@ -4,6 +4,7 @@ import { createInitialGame, type GameState, type Player } from "../state/gameSta
 import {
   armAutoHostStart,
   ensureAutoHost,
+  skipAllLockedGrace,
   resetAutoHostState,
   syncAutoAuctionDeadline,
 } from "./autoHost.js";
@@ -12,7 +13,7 @@ import { placeAuctionBid } from "../logic/auctionCards.js";
 import { tryAdvancePhase } from "../state/phaseController.js";
 import { startGameNow } from "../state/gameStart.js";
 import { handleActionTimeExpired } from "../state/actionTimeExpiry.js";
-import { handleAIPhase, hasAiTurnInFlight } from "../ai/aiOrchestrator.js";
+import { handleAIPhase, hasAiTurnInFlight, everyAiRepliedOnLot } from "../ai/aiOrchestrator.js";
 
 function player(id: string, overrides: Partial<Player> = {}): Player {
   return {
@@ -144,6 +145,56 @@ test("with humans and autoHostEnabled, all-locked advances after short grace per
   assert.equal(ensureAutoHost(game, null, t1 + AUTO_HOST_CONFIG.allLockedGraceMs + 1), true);
   assert.equal(game.phase, "SETTLEMENT");
   resetAutoHostState(game.roomId);
+});
+
+test("全员锁定等待：只有一个在线真人时可跳过等待；多个在线真人时拒绝", () => {
+  const makeLocked = (suffix: string) => {
+    const game = createInitialGame(roomId(`invest-skip-${suffix}`), []);
+    game.autoHostEnabled = true;
+    game.phase = "INVESTMENT";
+    game.activeProjects = [
+      {
+        id: 1,
+        name: "P1",
+        type: "short",
+        maxEnergy: 20,
+        accumulatedInvested: 0,
+        currentInvested: 0,
+        roundsNoInvestment: 0,
+        investedThisRound: false,
+        investorRecords: {},
+        earningRecords: {},
+        totalPayout: 0,
+      },
+    ];
+    game.players = [player("h1"), player("h2")];
+    for (const p of game.players) {
+      p.ready = true;
+      game.readyPlayers.add(p.id);
+    }
+    game.investmentEndsAt = Date.now() + 10 * 60_000;
+    return game;
+  };
+
+  // 多个在线真人：即使全员锁定进入等待，也不能跳过
+  const multi = makeLocked("multi");
+  const t0 = Date.now();
+  ensureAutoHost(multi, null, t0);
+  assert.notEqual(multi.autoHostNextActionAt, undefined);
+  const multiResult = skipAllLockedGrace(multi, "h1", undefined, t0 + 100);
+  assert.equal(multiResult.ok, false);
+  assert.equal(multi.phase, "INVESTMENT");
+  resetAutoHostState(multi.roomId);
+
+  // 只剩一个在线真人：可以跳过，直接进入结算
+  const solo = makeLocked("solo");
+  solo.players[1].connected = false;
+  ensureAutoHost(solo, null, t0);
+  assert.notEqual(solo.autoHostNextActionAt, undefined);
+  const soloResult = skipAllLockedGrace(solo, "h1", undefined, t0 + 100);
+  assert.equal(soloResult.ok, true);
+  assert.equal(solo.phase, "SETTLEMENT");
+  resetAutoHostState(solo.roomId);
 });
 
 test("with autoHostEnabled=false, all-locked investment still waits for timer", () => {
@@ -396,8 +447,8 @@ test("autoAuction updates and signals new deadline immediately when a bid arrive
   assert.equal(
     game.autoHostNextActionAt,
     Math.min(
-      bidTime + AUTO_HOST_CONFIG.auctionIdleMs,
-      t0 + AUTO_HOST_CONFIG.auctionLotMaxMs
+      bidTime + AUTO_HOST_CONFIG.auctionMinReactionMs,
+      t0 + AUTO_HOST_CONFIG.auctionLotAbsoluteMaxMs
     )
   );
   // 同一时间戳再 tick 应无变化
@@ -528,4 +579,26 @@ test("autoAuction preserves extended deadline across ticks while AI turn is in f
       else process.env[k] = v;
     }
   }
+});
+
+test("全员回复即结：只有所有 AI 都放弃或已按当前出价决策完，才判定为全员回复", () => {
+  const lots = new Map<string, { lotKey: string; passed: boolean; doneSignature: string }>();
+  const key = "1:buff_gold";
+  const sig = "buff_gold:0:-";
+  // 没有任何 AI 记录：不算回复
+  assert.equal(everyAiRepliedOnLot(["ai1", "ai2"], lots, key, sig), false);
+  // 一个放弃、一个还没有记录：未全员
+  lots.set("ai1", { lotKey: key, passed: true, doneSignature: "" });
+  assert.equal(everyAiRepliedOnLot(["ai1", "ai2"], lots, key, sig), false);
+  // 两个都放弃：全员回复
+  lots.set("ai2", { lotKey: key, passed: false, doneSignature: sig });
+  assert.equal(everyAiRepliedOnLot(["ai1", "ai2"], lots, key, sig), true);
+  // 出价局面变了（signature 不一致且未放弃）：不算回复，要重新决策
+  lots.set("ai2", { lotKey: key, passed: false, doneSignature: "buff_gold:5:h1" });
+  assert.equal(everyAiRepliedOnLot(["ai1", "ai2"], lots, key, sig), false);
+  // 上一张拍品的记录不能串到这一张
+  lots.set("ai2", { lotKey: "1:buff_slack", passed: true, doneSignature: sig });
+  assert.equal(everyAiRepliedOnLot(["ai1", "ai2"], lots, key, sig), false);
+  // 没有 AI：不算全员回复（走原有计时）
+  assert.equal(everyAiRepliedOnLot([], lots, key, sig), false);
 });

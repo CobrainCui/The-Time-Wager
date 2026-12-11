@@ -13,6 +13,8 @@ type Props = {
   /** 是否显示「系统自动主持」前缀 */
   showPrefix?: boolean;
   compact?: boolean;
+  /** 大号倒计时：拍卖主区醒目显示，数字很大 */
+  large?: boolean;
 };
 
 function calcCountdownSeconds(at: number | null | undefined, skewMs: number): number {
@@ -30,6 +32,7 @@ export const AutoHostCountdown: React.FC<Props> = ({
   label,
   showPrefix = true,
   compact = false,
+  large = false,
 }) => {
   const skewRef = useServerClockSkewRef(serverNow);
   const [seconds, setSeconds] = useState(() =>
@@ -48,6 +51,45 @@ export const AutoHostCountdown: React.FC<Props> = ({
   }, [at, serverNow, skewRef]);
 
   if (at == null) return null;
+
+  if (large) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: "0.15rem",
+          padding: "0.6rem 0.75rem",
+          borderRadius: "0.9rem",
+          background: "rgba(56,189,248,0.1)",
+          border: "1px solid rgba(56,189,248,0.35)",
+          color: "#7dd3fc",
+          textAlign: "center",
+        }}
+      >
+        <span style={{ fontSize: uiRem(0.8), fontWeight: 700 }}>
+          🤖 {showPrefix ? "系统自动主持 · " : ""}
+          {label}
+        </span>
+        <span
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontSize: uiRem(3.2),
+            lineHeight: 1,
+            fontWeight: 900,
+            color: seconds <= 3 ? "#fca5a5" : "#bae6fd",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {seconds}
+          <span style={{ fontSize: uiRem(1.1), marginLeft: "0.2rem" }}>秒</span>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div

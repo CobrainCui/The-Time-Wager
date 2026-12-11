@@ -251,19 +251,9 @@ export const AuctionView: React.FC<Props> = ({
               逐张拍卖 · 用财富出价 · 价高者得 · 成交价从财富扣除
               <br />
               起拍 5，每次至少加 5；出价只是暂时冻结，没拍到不扣钱。
+              <br />
+              最后一口出价后 3 秒落槌；无人出价最多约 12 秒后跳过。
             </p>
-          </div>
-        )}
-
-        {(game.autoHostEnabled || game.autoHostNextActionAt != null) && (
-          <div style={{ textAlign: "center", marginBottom: "0.75rem" }}>
-            <AutoHostCountdown
-              at={game.autoHostNextActionAt}
-              serverNow={game.serverNow}
-              label={focusId ? (game.isLabExperiment ? "本拍倒计时" : "自动落槌 / 跳过") : "自动选出下一张"}
-              showPrefix={!game.isLabExperiment}
-              compact
-            />
           </div>
         )}
 
@@ -416,6 +406,23 @@ export const AuctionView: React.FC<Props> = ({
                 minWidth: 0,
               }}
             >
+              {(game.autoHostEnabled || game.autoHostNextActionAt != null) && (
+                <AutoHostCountdown
+                  at={game.autoHostNextActionAt}
+                  serverNow={game.serverNow}
+                  label={
+                    !focusId
+                      ? "自动选出下一张"
+                      : game.isLabExperiment
+                        ? "本拍倒计时"
+                        : currentBid > 0
+                          ? "最后出价后 3 秒落槌"
+                          : "无人出价将自动跳过"
+                  }
+                  showPrefix={!game.isLabExperiment}
+                  large
+                />
+              )}
               <div
                 className="auction-price-grid"
                 style={{
