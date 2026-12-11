@@ -662,7 +662,7 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed = 
                         const myInvest = settlementTableInvestEnergy(res, me, game);
                         const gains = res.playerGains[me.id] || { total: 0, base: 0, rank: 0, era: 0 };
                         const longState = me.longTerm[res.projectId]?.status;
-                        const { statusSuffix, statusSuffixColor, rowColor } = projectStatusSuffix(res, longState);
+                        const { statusSuffix, statusSuffixColor } = projectStatusSuffix(res, longState);
                         const isLongAbandon = !res.shortSold && res.type === "long" && longState === "abandoned";
                         const lines = personalGainLines(gains, res, isLongAbandon);
                         return (
