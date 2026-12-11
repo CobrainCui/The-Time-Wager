@@ -20,12 +20,14 @@ export const AUTO_HOST_CONFIG = {
   introMs: envInt("AUTO_INTRO_MS", 12_000, 3_000),
   /** 结算页停留时间 */
   settlementMs: envInt("AUTO_SETTLEMENT_MS", 15_000, 3_000),
-  /** 拍卖：最后一次出价后多久自动落槌 / 跳过 */
+  /** 拍卖：无人出价时，单张卡最长等待多久自动结束（给 AI 留出回复时间） */
   auctionIdleMs: envInt("AUTO_AUCTION_IDLE_MS", 12_000, 4_000),
+  /** 拍卖：无人出价且所有 AI 都已表态（放弃或按最新价格决策完）后，再等多久结束这张（给真人留一点看见的时间） */
+  auctionAllRepliedMs: envInt("AUTO_AUCTION_ALL_REPLIED_MS", 2_000, 0),
   /** 拍卖：单张卡最长停留时间（无人出价也会结束） */
   auctionLotMaxMs: envInt("AUTO_AUCTION_LOT_MS", 40_000, 15_000),
-  /** 拍卖：任何一口出价之后，至少留给其他人的反应时间（软收盘，不会被单张上限压缩） */
-  auctionMinReactionMs: envInt("AUTO_AUCTION_REACTION_MS", 8_000, 3_000),
+  /** 拍卖：最后一口出价之后多久自动落槌（真人与 AI 出价后统一 3 秒） */
+  auctionMinReactionMs: envInt("AUTO_AUCTION_REACTION_MS", 3_000, 1_000),
   /** 拍卖：有人出价后，单张卡的绝对封顶（防止无限加价拖死牌局） */
   auctionLotAbsoluteMaxMs: envInt("AUTO_AUCTION_ABS_LOT_MS", 120_000, 30_000),
   /**
@@ -38,5 +40,5 @@ export const AUTO_HOST_CONFIG = {
   /** 彩票开奖确认：超时自动领取，避免漏发 */
   lotteryConfirmMs: envInt("AUTO_LOTTERY_CONFIRM_MS", 30_000, 5_000),
   /** 全员锁定投资后的缓冲时间（毫秒）：期间仍可解锁，超时自动进入结算 */
-  allLockedGraceMs: envInt("AUTO_ALL_LOCKED_GRACE_MS", 4_000, 1_000),
+  allLockedGraceMs: envInt("AUTO_ALL_LOCKED_GRACE_MS", 3_000, 1_000),
 } as const;

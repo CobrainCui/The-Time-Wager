@@ -397,12 +397,41 @@ export function chooseChat(game: GameState, ai: Player, profile: AiProfile): str
   return [text];
 }
 
-/** 拍卖出价：只在自己出得起、且卡牌价值高于下一口时出价。 */
+/**
+ * 拍卖预判结果解析：开拍前 LLM 给出的每张卡最高出价上限。
+ * 只保留本轮候选卡；上限取整、不能为负，并不超过当前可用财富。
+ */
+export function normalizeAuctionCaps(
+  raw: unknown,
+  cardIds: string[],
+  available: number
+): Map<string, number> {
+  const caps = new Map<string, number>();
+  if (!raw || typeof raw !== "object") return caps;
+  const list = (raw as { cards?: unknown }).cards;
+  if (!Array.isArray(list)) return caps;
+  const ceiling = Math.max(0, Math.floor(available));
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const { cardId, maxBid } = item as { cardId?: unknown; maxBid?: unknown };
+    if (typeof cardId !== "string" || !cardIds.includes(cardId)) continue;
+    // 只接受真正的数字，避免 null / "" / true 被 Number() 误转成 0 或 1
+    if (typeof maxBid !== "number" || !Number.isFinite(maxBid) || maxBid < 0) continue;
+    caps.set(cardId, Math.min(Math.floor(maxBid), ceiling));
+  }
+  return caps;
+}
+
+/**
+ * 拍卖出价：只在自己出得起、且卡牌价值高于下一口时出价。
+ * 若传入 capBid（开拍前预判的上限），出价上限用它代替「可用财富 × 出价比例」。
+ */
 export function chooseAuctionAction(
   game: GameState,
   ai: Player,
   profile: AiProfile,
-  decisionsThisLot: number
+  decisionsThisLot: number,
+  capBid?: number
 ): AiAuctionPlan {
   if (!AI_CONFIG.auctionEnabled) {
     return { action: "pass", reasoning: "拍卖已关闭" };
@@ -418,7 +447,8 @@ export function chooseAuctionAction(
 
   const value = AUCTION_CARD_VALUE[focusId] ?? 10;
   const available = playerAvailableWealth(game, ai);
-  const maxBid = Math.floor(available * profile.bidRatio);
+  const maxBid =
+    capBid !== undefined ? Math.min(Math.max(0, Math.floor(capBid)), available) : Math.floor(available * profile.bidRatio);
   const current = getLotCurrentBid(game);
   const minNext = getMinimumNextBid(game);
   const canForceBuy =

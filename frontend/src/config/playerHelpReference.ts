@@ -129,7 +129,7 @@ export const BUFF_LOCKOUT_REMAINING_MS = 2 * 60 * 1000;
 export const HELP_INVESTMENT_SELF_UNLOCK =
   "倒计时结束前可解锁修改；结束后不可解锁";
 export const HELP_INVESTMENT_ADVANCE_WHEN_ALL_LOCKED =
-  "自动主持模式下全员锁定后将在约 4 秒后自动进入结算（期间可解锁中断）；倒计时结束后按当前锁定/草稿结算";
+  "自动主持模式下全员锁定后将在约 3 秒后自动进入结算（期间可解锁中断）；仅一位真人在线时可点「跳过等待」立即结算；倒计时结束后按当前锁定/草稿结算";
 export const HELP_BUFF_LOCKOUT =
   "最后 2 分钟不能使用道具卡（投资仍可修改）";
 
@@ -310,6 +310,7 @@ export const GUIDE_FLOW_PHASES: GuideFlowPhase[] = [
       "时代交替时进行",
       "同时只拍一张；主持先选定卡",
       "起拍 5，每次至少加 5；出价只是暂时冻结",
+      "最后一口出价后 3 秒自动落槌；无人出价最多约 12 秒跳过",
       "成交后最高者付钱拿卡；没拍到不扣钱",
       "拍得卡存入手牌",
       HELP_BUFF_TIMING_SHORT,
@@ -324,6 +325,7 @@ export const TUTORIAL_AUCTION_BULLETS = [
   "时代交替时进入拍卖会。",
   "同时只拍一张：左侧是卡，右侧是起拍价、最高价与每次加价。",
   "起拍 5，每次至少加 5；出价只是暂时冻结，没拍到不扣钱。",
+  "最后一口出价后 3 秒自动落槌；无人出价最多约 12 秒后跳过。",
   "成交后最高者付钱拿卡，然后换下一张。",
   HELP_BUFF_ONCE_RULE,
   HELP_BUFF_TIMING_SHORT,
