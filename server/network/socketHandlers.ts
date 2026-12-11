@@ -80,14 +80,12 @@ import { isAiPlayer } from "../util/isAiPlayer.js";
 import {
   GUIDE_MAX_NAME_LENGTH,
   isGuideSocket,
-  issueGuideToken,
   markGuideOffline,
   releaseGuideSeat,
   takeGuideSeat,
 } from "../state/guideSeat.js";
 import { canControlRoom, controllerOfSocket } from "../state/roomControl.js";
 import {
-  activeDropoutVotes,
   castDropoutVote,
   resolveDropoutVote,
   restorePlayerSeat,
@@ -111,7 +109,6 @@ import {
 } from "../config/clientBuild.js";
 import {
   beginAuctionSession,
-  buildAuctionLotPublicView,
   clearAuctionOffers,
   endAuctionSession,
   formatAuctionSoldMessage,
@@ -122,7 +119,6 @@ import {
   formatPlayerHoldSuffix,
   revokeAuctionGrant,
   setAuctionFocusCard,
-  voidAllOpenAuctionBids,
 } from "../logic/auctionCards.js";
 import {
   findPendingLotteryOffer,
@@ -174,7 +170,6 @@ import { allow } from "../util/rateLimit.js";
 import { canCreateRoom } from "../logic/roomCreatePolicy.js";
 import {
   appendSessionEvent,
-  ensureSessionStarted,
   recordPhaseChange,
 } from "../state/sessionTelemetry.js";
 import { getSessionById, getSessionSnapshot } from "../state/sessionArchive.js";

@@ -21,8 +21,6 @@ import type {
   AiTransferPlan,
 } from "./aiTypes.js";
 
-const SHORT_BASE_RATE = 10;
-const LONG_BASE_RATE = 15;
 const RISK_BASE_RATE = 20;
 const RISK_HIGH_RATE = 25;
 const AUCTION_CARD_VALUE: Record<string, number> = {

@@ -12,7 +12,6 @@ import {
   longSettlementStatusLabel,
   shortExactSettlementStatusLabel,
   settlementHidesInvestedRatio,
-  LONG_COMPLETE_CHIP_COLOR,
 } from "../utils/projectHelpTable";
 import { BuffRoundChips } from "../components/BuffRoundChips";
 import { RuleCardModal } from "../components/RuleCardModal";

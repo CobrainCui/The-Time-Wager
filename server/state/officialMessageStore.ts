@@ -113,7 +113,6 @@ export interface AdminOfficialMessageView {
 type OfficialMessagesFile = { entries: OfficialMessageRecord[] };
 
 const VALID_SCOPES = new Set<OfficialMessageScope>(["global", "room", "account"]);
-const VALID_LEVELS = new Set<OfficialMessageLevel>(["normal", "urgent"]);
 const VALID_KINDS = new Set<OfficialMessageKind>([
   "announcement",
   "maintenance",

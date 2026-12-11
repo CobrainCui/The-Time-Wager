@@ -7,7 +7,6 @@ import {
 } from "../state/gameState.js";
 import { buffCards } from "../data/game_data.js";
 import {
-  GOLD_CARD_ID,
   LIGHTER_CARD_ID,
   SLACK_CARD_ID,
   SLACK_ENERGY_DELTA,

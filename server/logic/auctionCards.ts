@@ -3,7 +3,6 @@ import {
   AuctionBidRecord,
   AuctionBidStatus,
   AuctionCompletedDeal,
-  AuctionOffer,
   GameState,
 } from "../state/gameState.js";
 import { buffCards } from "../data/game_data.js";

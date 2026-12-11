@@ -1,4 +1,4 @@
-import { GameState, Phase, Player, Transaction } from "../types";
+import { GameState, Phase, Player } from "../types";
 import {
   buildTransactionHotTail,
   transactionLogMeta,

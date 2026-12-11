@@ -1,4 +1,4 @@
-import { GameState, Player } from "../state/gameState.js";
+import { GameState } from "../state/gameState.js";
 
 export type DeviceClaimRequest = {
   playerId: string;

@@ -62,7 +62,7 @@ import { clearActionDeadline } from "../state/actionDeadline.js";
 import { sanitizeCommunityName } from "../state/communityLeaderboard.js";
 import { finalizeCommunityName } from "../state/communityNaming.js";
 import { togglePlayerReady } from "../state/gameActions.js";
-import { createInitialGame, getCommunityNamer, type ActiveProject, type GameState, type LabAgentDecision, type LabDirectMessage, type LabInteractionMode, type LabThinkingMode, type LotteryVisibility, type Player, type Transaction } from "../state/gameState.js";
+import { createInitialGame, getCommunityNamer, type ActiveProject, type GameState, type LabAgentDecision, type LabInteractionMode, type LabThinkingMode, type LotteryVisibility, type Player, type Transaction } from "../state/gameState.js";
 import { ensureProjectsDrawnForEra } from "../state/gameEra.js";
 import { syncActiveLongTermRecords } from "../logic/longTermLogic.js";
 import { tryAdvancePhase } from "../state/phaseController.js";

@@ -1,6 +1,6 @@
 import React, { memo, useMemo } from "react";
 import type { AiChatStatusEntry, EquippedTagView, Transaction } from "../../types";
-import type { ChatMessage, ChatThread } from "./types";
+import type { ChatThread } from "./types";
 import { mergeThreadMessages } from "./chatMessageUtils";
 import { peerTxSignature, threadMessagesSignature } from "./chatPeerActivity";
 import type { ComposerDraft } from "./chatComposerDraft";

@@ -1,4 +1,4 @@
-import type { AuctionBidRecord, GameState, GroupMessage, Player, Transaction } from "../state/gameState.js";
+import type { AuctionBidRecord, GameState, GroupMessage, Player } from "../state/gameState.js";
 import {
   AwardedPlayerTag,
   TAG_BY_ID,

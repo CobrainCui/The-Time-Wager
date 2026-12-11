@@ -1,5 +1,5 @@
 import { STARTING_WEALTH } from "../config/startingWealth.js";
-import { createInitialGame, GameState, Player } from "../state/gameState.js";
+import { createInitialGame, GameState } from "../state/gameState.js";
 import { handleAIPhase, forgetAiRoom } from "./aiOrchestrator.js";
 import {
   analyzeGamePersona,

@@ -1221,14 +1221,6 @@ export async function buildLabComparisonWorkbook(
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-function sanitizeRecord(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row)) {
-    out[k] = sanitizeCell(typeof v === "object" && v !== null ? JSON.stringify(v) : v);
-  }
-  return out;
-}
-
 export function buildLabDatasetCsv(analysis: LabComparisonAnalysis): string {
   const rows = analysis.datasetRows;
   if (rows.length === 0) return "\uFEFF";
