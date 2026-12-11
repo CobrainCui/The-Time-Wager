@@ -8,12 +8,16 @@ import { handleServerClientUpdateRequired } from "./bootstrapAppUpdate";
 import {
   clearGameSession,
   clearGuideSession,
+  clearReturnRoom,
+  isGuideSessionSuspended,
   loadGameSession,
   loadGuideSession,
   markGameSessionSuspended,
+  markGuideSessionSuspended,
   saveGameSession,
   saveGuideSession,
   saveReconnectToken,
+  saveReturnRoom,
 } from "./gameSession";
 import GuideView from "./views/GuideView";
 import {
@@ -53,7 +57,7 @@ function tryRejoinFromSession() {
 /** 刷新 / 断线后自动回到讲解席（D2） */
 function tryRejoinGuideSeat() {
   const session = loadGuideSession();
-  if (!session) return;
+  if (!session || isGuideSessionSuspended()) return;
   socket.emit(
     "takeGuideSeat",
     {
@@ -114,6 +118,8 @@ function App() {
   const [isGuideView, setIsGuideView] = useState(false);
 
   const gameRef = useRef<GameState | null>(null);
+  /** 讲解员点「回到玩家位」后，等 guideLeft 回来再以原昵称入座 */
+  const returnToPlayerRef = useRef<{ roomId: string; name: string } | null>(null);
   const myPlayerIdRef = useRef<string>("");
   const inviteAcceptBusyRef = useRef(false);
   const inviteAcceptTimerRef = useRef<number | null>(null);
@@ -134,7 +140,7 @@ function App() {
   useEffect(() => {
     const onConnect = () => {
       syncInitialPresence(accountNickRef.current);
-      if (loadGuideSession()) tryRejoinGuideSeat();
+      if (loadGuideSession() && !isGuideSessionSuspended()) tryRejoinGuideSeat();
       else tryRejoinFromSession();
     };
 
@@ -146,6 +152,8 @@ function App() {
       setInviteAcceptBusy(false);
     };
     const onGameUpdate = (newGame: GameState) => {
+      // 讲解员「回首页」期间服务端仍会推送，别把人拽回讲解界面
+      if (newGame?.isGuideView && isGuideSessionSuspended()) return;
       if (newGame?.isGuideView) setIsGuideView(true);
       setGame(newGame);
     };
@@ -170,11 +178,23 @@ function App() {
       setIsGuideView(false);
       clearGuideSession();
       setGame(null);
+      const back = returnToPlayerRef.current;
+      returnToPlayerRef.current = null;
+      if (back) {
+        // 回到玩家位：以原昵称回到同一房间的等待室
+        saveGameSession(back.roomId, back.name);
+        socket.emit("joinGame", {
+          roomId: back.roomId,
+          name: back.name,
+          playerAuthToken: getPlayerAuthToken() ?? undefined,
+        });
+      }
     };
     const onPlayerJoined = ({ playerId, reconnectToken }: { playerId: string; reconnectToken?: string }) => {
       setDeviceClaimWait(null);
       clearInviteBusy();
       setMyPlayerId(playerId);
+      clearReturnRoom();
       markGameSessionSuspended(false);
       if (reconnectToken) saveReconnectToken(reconnectToken);
     };
@@ -356,7 +376,7 @@ function App() {
 
     if (socket.connected) {
       syncInitialPresence(accountNickRef.current);
-      if (loadGuideSession()) tryRejoinGuideSeat();
+      if (loadGuideSession() && !isGuideSessionSuspended()) tryRejoinGuideSeat();
       else tryRejoinFromSession();
     }
 
@@ -403,16 +423,31 @@ function App() {
   }, []);
 
   const handleExitRoom = () => {
+    // 离开≠退出：记下房号，首页给「回到房间」入口
+    const session = loadGameSession();
+    const roomId = gameRef.current?.roomId ?? session?.roomId;
+    const name = session?.playerName;
+    if (roomId && name) saveReturnRoom(roomId, name);
     socket.emit("leaveGame");
     clearGameSession();
     setGame(null);
     setMyPlayerId("");
   };
 
-  /** 讲解员离开讲解席：回到首页，可自行以玩家身份重新进房 */
-  const handleExitGuide = () => {
+  /** 讲解员开局前回到玩家位：起身后自动以原昵称入座同一房间 */
+  const handleGuideBackToPlayer = () => {
+    const session = loadGuideSession();
+    const roomId = gameRef.current?.roomId ?? session?.roomId;
+    const name = session?.guideName;
+    if (!roomId || !name) return;
+    returnToPlayerRef.current = { roomId, name };
     socket.emit("leaveGuideSeat");
-    clearGuideSession();
+  };
+
+  /** 讲解员回首页但不离席：保留讲解席，首页给「回到讲解席」入口 */
+  const handleExitGuide = () => {
+    returnToPlayerRef.current = null;
+    markGuideSessionSuspended(true);
     setIsGuideView(false);
     setGame(null);
     setMyPlayerId("");
@@ -646,7 +681,7 @@ function App() {
       ) : game && isGuideView ? (
         <>
           {notifyToast}
-          <GuideView game={game} onExit={handleExitGuide} />
+          <GuideView game={game} onExit={handleExitGuide} onBackToPlayer={handleGuideBackToPlayer} />
         </>
       ) : game && me ? (
         <>

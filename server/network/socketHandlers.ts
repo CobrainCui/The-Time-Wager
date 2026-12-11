@@ -1342,6 +1342,7 @@ export function registerSocketHandlers(io: Server, socket: Socket) {
         roomId: cleanRoom,
         playerName: cleanName,
         exists,
+        roomExists: Boolean(game),
         canResume,
         phase: game?.phase ?? null,
         paused: typeof game?.gamePausedAt === "number",

@@ -7,6 +7,12 @@ import {
   loadGameSession,
   markGameSessionSuspended,
   saveGameSession,
+  clearReturnRoom,
+  clearGuideSession,
+  loadReturnRoom,
+  loadGuideSession,
+  markGuideSessionSuspended,
+  isGuideSessionSuspended,
 } from "../gameSession";
 import { LobbyTutorial } from "./LobbyTutorial";
 import { PlayerExhibitionPage, type ExhibitionTab } from "./PlayerExhibitionPage";
@@ -43,6 +49,7 @@ interface SessionStatusPayload {
   roomId: string;
   playerName: string;
   exists: boolean;
+  roomExists?: boolean;
   canResume: boolean;
   phase: string | null;
   paused: boolean;
@@ -135,6 +142,12 @@ export const Lobby: React.FC<Props> = ({
     new URLSearchParams(window.location.search).get("room") || ""
   );
   const [stored, setStored] = useState(() => loadGameSession());
+  /** 主动离开房间后的「回到房间」入口（玩家 / 讲解员） */
+  const [returnRoom, setReturnRoom] = useState(() => loadReturnRoom());
+  const [guideBack, setGuideBack] = useState(() => {
+    const g = loadGuideSession();
+    return g && isGuideSessionSuspended() ? g : null;
+  });
   const [view, setView] = useState<LobbyView>(() => (invitedRoom ? "play" : "home"));
   const [name, setName] = useState(() => stored?.playerName || loadNickname());
   const [roomId, setRoomId] = useState(() => invitedRoom || stored?.roomId || "");
@@ -470,6 +483,95 @@ export const Lobby: React.FC<Props> = ({
     joinRoom(current.roomId, current.playerName, { autoResume: true });
   };
 
+  // 「回到房间」入口：向服务端核实房间还在（已结束/已清理就撤掉入口）
+  useEffect(() => {
+    const target = guideBack
+      ? { roomId: guideBack.roomId, name: guideBack.guideName }
+      : returnRoom
+        ? { roomId: returnRoom.roomId, name: returnRoom.playerName }
+        : null;
+    if (!target) return;
+    const query = () => {
+      if (socket.connected) socket.emit("checkSessionStatus", { roomId: target.roomId, playerName: target.name });
+    };
+    const onStatus = (payload: SessionStatusPayload) => {
+      if (payload.roomId !== target.roomId) return;
+      if (payload.roomExists === false || payload.phase === "GAME_OVER") {
+        if (guideBack) {
+          // 讲解席随房间一起失效
+          clearGuideSession();
+          setGuideBack(null);
+        } else {
+          clearReturnRoom();
+          setReturnRoom(null);
+        }
+      }
+    };
+    socket.on("connect", query);
+    socket.on("sessionStatus", onStatus);
+    query();
+    return () => {
+      socket.off("connect", query);
+      socket.off("sessionStatus", onStatus);
+    };
+  }, [guideBack, returnRoom]);
+
+  const returnToRoom = () => {
+    if (!returnRoom) return;
+    setBusy("join");
+    setName(returnRoom.playerName);
+    setRoomId(returnRoom.roomId);
+    joinRoom(returnRoom.roomId, returnRoom.playerName);
+  };
+
+  const returnToGuideSeat = () => {
+    if (!guideBack) return;
+    markGuideSessionSuspended(false);
+    socket.emit("takeGuideSeat", {
+      roomId: guideBack.roomId,
+      name: guideBack.guideName,
+      guideId: guideBack.guideId,
+      reconnectToken: guideBack.reconnectToken,
+    });
+    setGuideBack(null);
+  };
+
+  const dismissReturn = () => {
+    if (guideBack) {
+      clearGuideSession();
+      setGuideBack(null);
+    } else {
+      clearReturnRoom();
+      setReturnRoom(null);
+    }
+  };
+
+  const showReturn = Boolean(guideBack || returnRoom);
+  const renderReturnBanner = () =>
+    showReturn ? (
+      <div className="lobby-return-banner">
+        <div className="lobby-return-info">
+          <span className="lobby-return-pill">{guideBack ? "🎙 讲解席还给你留着" : "你刚离开了一个房间"}</span>
+          <strong>
+            房间 {guideBack?.roomId ?? returnRoom?.roomId} · {guideBack?.guideName ?? returnRoom?.playerName}
+          </strong>
+        </div>
+        <div className="lobby-return-actions">
+          <button
+            type="button"
+            className="btn btn-gold"
+            onClick={guideBack ? returnToGuideSeat : returnToRoom}
+            disabled={busy !== null}
+          >
+            {guideBack ? "回到讲解席" : "回到房间"}
+          </button>
+          <button type="button" className="playhall-clear-btn" onClick={dismissReturn} disabled={busy !== null}>
+            不回了
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   const clearLocalSession = () => {
     clearGameSession();
     setStored(null);
@@ -727,6 +829,7 @@ export const Lobby: React.FC<Props> = ({
 
           <main className="playhall-two-col">
             <section className={`playhall-unified-card${invitedRoom ? " is-invited" : ""}`}>
+              {renderReturnBanner()}
               {canShowResume && stored && (
                 <div className="playhall-resume-inline">
                   <div className="playhall-resume-info">
@@ -925,6 +1028,8 @@ export const Lobby: React.FC<Props> = ({
                 </div>
               </button>
             )}
+
+            {renderReturnBanner()}
 
             <div className="lobby-quad-grid">
               <button

@@ -3,6 +3,7 @@ import { socket } from "../socket";
 import type { GameState, Player } from "../types";
 import { DropoutVoteCard } from "../components/DropoutVoteCard";
 import { isAiPlayer } from "../utils/isAiPlayer";
+import { AdminAiObserverPanel } from "../components/admin/AdminAiObserverPanel";
 
 const PHASE_LABELS: Record<string, string> = {
   ROOM_WAITING: "等待房",
@@ -54,7 +55,17 @@ function aiStatusText(game: GameState, player: Player): string {
  * 讲解员面板（D6）：线下熟人局的带场人视角。
  * 看全场进度、控节奏、开同步教程；明细区默认折叠，投屏不露底。
  */
-export default function GuideView({ game, onExit }: { game: GameState; onExit: () => void }) {
+export default function GuideView({
+  game,
+  onExit,
+  onBackToPlayer,
+}: {
+  game: GameState;
+  /** 回首页：讲解席保留，首页有「回到讲解席」 */
+  onExit: () => void;
+  /** 开局前回到玩家位（起身并以原昵称入座同一房间） */
+  onBackToPlayer: () => void;
+}) {
   const remainMs = useCountdown(
     game.phase === "INVESTMENT" ? game.investmentEndsAt : game.phase === "AUCTION" ? game.autoHostNextActionAt : undefined,
     game.serverNow
@@ -121,11 +132,46 @@ export default function GuideView({ game, onExit }: { game: GameState; onExit: (
               </button>
             )
           )}
+          {isWaiting && (
+            <button
+              type="button"
+              className="guide-btn"
+              onClick={() => {
+                if (window.confirm("回到玩家位？你会以原昵称作为玩家进入这个房间的等待室。")) onBackToPlayer();
+              }}
+            >
+              🎮 回到玩家位
+            </button>
+          )}
           <button type="button" className="guide-btn guide-btn--ghost" onClick={onExit}>
-            起身离开
+            回首页（讲解席保留）
           </button>
         </div>
       </header>
+
+      <section className="guide-stats" aria-label="全场概览">
+        <div className="guide-stat">
+          <span>真人在线</span>
+          <b>
+            {humans.filter((p) => p.connected).length}/{humans.length}
+          </b>
+        </div>
+        <div className="guide-stat">
+          <span>AI 席位</span>
+          <b>{aiSeats.length}</b>
+        </div>
+        <div className="guide-stat">
+          <span>已提交</span>
+          <b>
+            {game.players.filter((p) => aiStatusText(game, p).startsWith("✓")).length}/
+            {game.players.length}
+          </b>
+        </div>
+        <div className="guide-stat">
+          <span>场上项目</span>
+          <b>{game.activeProjects.length}</b>
+        </div>
+      </section>
 
       {paused && <div className="guide-paused">⏸ 对局已暂停{game.gamePausedByName ? `（${game.gamePausedByName}）` : ""}</div>}
 
@@ -218,29 +264,39 @@ export default function GuideView({ game, onExit }: { game: GameState; onExit: (
       )}
 
       <section className="guide-card">
-        <h3>进程看板</h3>
-        <table className="guide-table">
+        <h3>玩家实时监控</h3>
+        <table className="guide-table guide-table--monitor">
           <thead>
             <tr>
               <th>玩家</th>
               <th>财富</th>
-              <th>已提交</th>
+              <th>精力</th>
+              <th>本轮投入</th>
+              <th>状态</th>
               <th>在线</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
             {game.players.map((p) => {
-              const online = p.connected ? "●" : p.aiTakeover ? "AI 代打" : p.seatFrozen ? "已冻结" : "○ 离线";
+              const online = p.connected ? "● 在线" : p.aiTakeover ? "AI 代打" : p.seatFrozen ? "已冻结" : "○ 离线";
+              const status = aiStatusText(game, p);
+              const invested = Object.values(p.investment ?? {}).reduce((s, v) => s + Number(v || 0), 0);
               return (
-                <tr key={p.id}>
+                <tr key={p.id} className={p.connected || isAiPlayer(p) ? "" : "is-offline"}>
                   <td>
                     {p.name}
                     {isAiPlayer(p) && <em className="guide-tag">AI</em>}
                     {p.id === game.roomOwnerId && <em className="guide-tag">房主</em>}
                   </td>
                   <td>{p.wealth}</td>
-                  <td>{aiStatusText(game, p)}</td>
+                  <td>{p.energy ?? "—"}</td>
+                  <td>{invested || "—"}</td>
+                  <td>
+                    <span className={`guide-chip${status.startsWith("✓") ? " is-done" : status === "—" ? "" : " is-busy"}`}>
+                      {status}
+                    </span>
+                  </td>
                   <td>{online}</td>
                   <td>
                     {!isAiPlayer(p) && !p.connected && (
@@ -255,6 +311,8 @@ export default function GuideView({ game, onExit }: { game: GameState; onExit: (
           </tbody>
         </table>
       </section>
+
+      <AdminAiObserverPanel game={game} />
 
       {settlement && (
         <section className="guide-card">
