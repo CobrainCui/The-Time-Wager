@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { socket } from "../socket";
 import type { GameState, Player } from "../types";
 import { DropoutVoteCard } from "../components/DropoutVoteCard";
 import { isAiPlayer } from "../utils/isAiPlayer";
 import { AdminAiObserverPanel } from "../components/admin/AdminAiObserverPanel";
+import { AdminTutorialHostSection } from "../components/admin/AdminTutorialHostSection";
 
 const PHASE_LABELS: Record<string, string> = {
   ROOM_WAITING: "等待房",
@@ -25,13 +26,19 @@ const DIFFICULTY_LABELS: Record<string, string> = {
 
 function useCountdown(endsAt: number | undefined, serverNow: number | undefined) {
   const [now, setNow] = useState(Date.now());
+  const offsetRef = useRef(0);
+  const lastServerNow = useRef<number | undefined>(undefined);
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+  // 只在收到新的服务端时间时校准一次偏移，否则每次渲染都会抵消掉走过的时间
+  if (serverNow && serverNow !== lastServerNow.current) {
+    lastServerNow.current = serverNow;
+    offsetRef.current = serverNow - Date.now();
+  }
   if (typeof endsAt !== "number") return null;
-  const offset = serverNow ? serverNow - Date.now() : 0;
-  return Math.max(0, endsAt - (now + offset));
+  return Math.max(0, endsAt - (now + offsetRef.current));
 }
 
 function formatMs(ms: number): string {
@@ -52,8 +59,11 @@ function aiStatusText(game: GameState, player: Player): string {
 }
 
 /**
- * 讲解员面板（D6）：线下熟人局的带场人视角。
- * 看全场进度、控节奏、开同步教程；明细区默认折叠，投屏不露底。
+ * 讲解员面板：按阶段只突出当前要做的事，其余信息收起。
+ * - 教程中：幻灯片 + 主持提示（与 Admin 同款，翻页/结束）
+ * - 等待房：房间设置 + 开始对局
+ * - 对局中：玩家监控 + AI 观察
+ * - 明细（结算、投资、拍卖、手牌、AI 推理、规则卡）默认收起，投屏不露底。
  */
 export default function GuideView({
   game,
@@ -74,16 +84,18 @@ export default function GuideView({
   const humans = useMemo(() => game.players.filter((p) => !isAiPlayer(p)), [game.players]);
   const aiSeats = useMemo(() => game.players.filter((p) => isAiPlayer(p)), [game.players]);
   const isWaiting = game.phase === "ROOM_WAITING";
+  const isTutorial = game.phase === "TUTORIAL";
   const targetSeats = game.targetSeats ?? 6;
   const aiCount = game.aiSeats ?? aiSeats.length;
   const paused = typeof game.gamePausedAt === "number";
   const canPause = ["ERA_INTRO", "AUCTION", "BUFF_USAGE", "INVESTMENT", "SETTLEMENT", "COMMUNITY_NAMING"].includes(
     game.phase
   );
-  const feed = (game.publicFeed ?? []).slice(-10).reverse();
+  const feed = (game.publicFeed ?? []).slice(-6).reverse();
   const settlement = game.lastSettlement;
   const vote = game.dropoutVote ?? null;
   const canVote = Boolean(vote) && (vote?.mode === "host" || false);
+  const submittedCount = game.players.filter((p) => aiStatusText(game, p).startsWith("✓")).length;
 
   const kick = (player: Player) => {
     if (!window.confirm(`把 ${player.name} 移出房间？局中会由 AI 接管其座位。`)) return;
@@ -113,24 +125,10 @@ export default function GuideView({
               {paused ? "▶️ 继续" : "⏸ 暂停"}
             </button>
           )}
-          {game.phase === "TUTORIAL" ? (
-            <>
-              <button type="button" className="guide-btn" onClick={() => socket.emit("guideTutorialPrev")}>
-                上一页
-              </button>
-              <button type="button" className="guide-btn" onClick={() => socket.emit("guideTutorialNext")}>
-                下一页
-              </button>
-              <button type="button" className="guide-btn" onClick={() => socket.emit("guideTutorialEnd")}>
-                结束教程
-              </button>
-            </>
-          ) : (
-            (game.phase === "ROOM_WAITING" || game.phase === "ERA_INTRO") && (
-              <button type="button" className="guide-btn" onClick={() => socket.emit("guideStartTutorial")}>
-                📖 开始讲解教程
-              </button>
-            )
+          {(game.phase === "ROOM_WAITING" || game.phase === "ERA_INTRO") && (
+            <button type="button" className="guide-btn" onClick={() => socket.emit("guideStartTutorial")}>
+              📖 开始讲解教程
+            </button>
           )}
           {isWaiting && (
             <button
@@ -149,37 +147,37 @@ export default function GuideView({
         </div>
       </header>
 
-      <section className="guide-stats" aria-label="全场概览">
-        <div className="guide-stat">
-          <span>真人在线</span>
-          <b>
-            {humans.filter((p) => p.connected).length}/{humans.length}
-          </b>
-        </div>
-        <div className="guide-stat">
-          <span>AI 席位</span>
-          <b>{aiSeats.length}</b>
-        </div>
-        <div className="guide-stat">
-          <span>已提交</span>
-          <b>
-            {game.players.filter((p) => aiStatusText(game, p).startsWith("✓")).length}/
-            {game.players.length}
-          </b>
-        </div>
-        <div className="guide-stat">
-          <span>场上项目</span>
-          <b>{game.activeProjects.length}</b>
-        </div>
-      </section>
+      <div className="guide-strip" aria-label="全场概览">
+        <span>
+          真人在线 <b>{humans.filter((p) => p.connected).length}/{humans.length}</b>
+        </span>
+        <span>
+          AI 席位 <b>{aiSeats.length}</b>
+        </span>
+        <span>
+          已提交 <b>{submittedCount}/{game.players.length}</b>
+        </span>
+        <span>
+          场上项目 <b>{game.activeProjects.length}</b>
+        </span>
+      </div>
 
       {paused && <div className="guide-paused">⏸ 对局已暂停{game.gamePausedByName ? `（${game.gamePausedByName}）` : ""}</div>}
 
       <DropoutVoteCard vote={vote} canVote={canVote} />
 
+      {isTutorial && (
+        <AdminTutorialHostSection
+          game={game}
+          onPrev={() => socket.emit("guideTutorialPrev")}
+          onNext={() => socket.emit("guideTutorialNext")}
+          onFinish={() => socket.emit("guideTutorialEnd")}
+        />
+      )}
+
       {isWaiting && (
         <section className="guide-card">
-          <h3>开局设置</h3>
+          <h3>开局前设置</h3>
           <div className="guide-setup-row">
             <span>本局人数</span>
             <div className="guide-seg">
@@ -264,14 +262,13 @@ export default function GuideView({
       )}
 
       <section className="guide-card">
-        <h3>玩家实时监控</h3>
+        <h3>玩家监控</h3>
         <table className="guide-table guide-table--monitor">
           <thead>
             <tr>
               <th>玩家</th>
               <th>财富</th>
               <th>精力</th>
-              <th>本轮投入</th>
               <th>状态</th>
               <th>在线</th>
               <th>操作</th>
@@ -281,7 +278,6 @@ export default function GuideView({
             {game.players.map((p) => {
               const online = p.connected ? "● 在线" : p.aiTakeover ? "AI 代打" : p.seatFrozen ? "已冻结" : "○ 离线";
               const status = aiStatusText(game, p);
-              const invested = Object.values(p.investment ?? {}).reduce((s, v) => s + Number(v || 0), 0);
               return (
                 <tr key={p.id} className={p.connected || isAiPlayer(p) ? "" : "is-offline"}>
                   <td>
@@ -291,7 +287,6 @@ export default function GuideView({
                   </td>
                   <td>{p.wealth}</td>
                   <td>{p.energy ?? "—"}</td>
-                  <td>{invested || "—"}</td>
                   <td>
                     <span className={`guide-chip${status.startsWith("✓") ? " is-done" : status === "—" ? "" : " is-busy"}`}>
                       {status}
@@ -312,130 +307,6 @@ export default function GuideView({
         </table>
       </section>
 
-      <AdminAiObserverPanel game={game} />
-
-      {settlement && (
-        <section className="guide-card">
-          <h3>本轮结算明细（第 {settlement.round} 轮）</h3>
-          <table className="guide-table">
-            <thead>
-              <tr>
-                <th>项目</th>
-                <th>类型</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody>
-              {settlement.results.map((r, idx) => (
-                <tr key={`${r.projectId}-${idx}`}>
-                  <td>{r.name}</td>
-                  <td>{r.type}</td>
-                  <td>{r.isExploded ? "💥 投爆" : `本轮投入 ${r.totalInvested}`}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-
-      <div className="guide-panels">
-        <details className="guide-card">
-          <summary>▸ 本轮投资明细（默认折叠，投屏前别展开）</summary>
-          <table className="guide-table">
-            <thead>
-              <tr>
-                <th>玩家</th>
-                <th>剩余精力</th>
-                <th>本轮投入</th>
-              </tr>
-            </thead>
-            <tbody>
-              {game.players.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.name}</td>
-                  <td>{p.energy}</td>
-                  <td>
-                    {Object.entries(p.investment ?? {})
-                      .map(([pid, amount]) => {
-                        const project = game.activeProjects.find((x) => String(x.id) === pid);
-                        return `${project?.name ?? `项目${pid}`} ${amount}`;
-                      })
-                      .join(" · ") || "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-
-        <details className="guide-card">
-          <summary>▸ 拍卖出价明细</summary>
-          {(game.auctionBids ?? []).length === 0 ? (
-            <p className="guide-help">本场还没有出价。</p>
-          ) : (
-            <table className="guide-table">
-              <thead>
-                <tr>
-                  <th>玩家</th>
-                  <th>出价</th>
-                  <th>出价时财富</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(game.auctionBids ?? []).slice(-20).map((bid) => (
-                  <tr key={bid.bidId}>
-                    <td>{bid.playerName}</td>
-                    <td>{bid.amount}</td>
-                    <td>{bid.wealthAtBid}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </details>
-
-        <details className="guide-card">
-          <summary>▸ 手牌</summary>
-          <ul className="guide-hands">
-            {game.players.map((p) => (
-              <li key={p.id}>
-                <strong>{p.name}</strong>
-                <span>手牌：{(p.inventory ?? []).join("、") || "无"}</span>
-                <span>已用：{(p.usedCards ?? []).join("、") || "无"}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-
-        <details className="guide-card">
-          <summary>▸ AI 推理</summary>
-          {(game.aiDecisions ?? []).length === 0 ? (
-            <p className="guide-help">本局暂时没有 AI 决策记录。</p>
-          ) : (
-            <ul className="guide-reasoning">
-              {(game.aiDecisions ?? [])
-                .slice(-12)
-                .reverse()
-                .map((d) => (
-                  <li key={d.id}>
-                    <strong>
-                      {d.playerName} · {PHASE_LABELS[d.phase] ?? d.phase}
-                    </strong>
-                    <p>{d.reasoning}</p>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </details>
-
-        <details className="guide-card">
-          <summary>▸ 规则卡速查（可投屏讲）</summary>
-          <p className="guide-help">
-            超额扣罚、历史收益追回、结算拆账的讲法见《规则卡》文档（docs/待审/超额与追回规则卡.md）。正式上线后这里会直接显示规则卡。
-          </p>
-        </details>
-      </div>
-
       <section className="guide-card">
         <h3>公开动态</h3>
         {feed.length === 0 ? (
@@ -448,6 +319,136 @@ export default function GuideView({
           </ul>
         )}
       </section>
+
+      <details className="guide-card guide-fold">
+        <summary>▸ AI 观察（内心戏与实际决策对照）</summary>
+        <AdminAiObserverPanel game={game} />
+      </details>
+
+      <details className="guide-card guide-fold">
+        <summary>▸ 更多明细（默认收起，投屏前别展开）</summary>
+        <div className="guide-panels">
+          {settlement && (
+            <details className="guide-card">
+              <summary>本轮结算明细（第 {settlement.round} 轮）</summary>
+              <table className="guide-table">
+                <thead>
+                  <tr>
+                    <th>项目</th>
+                    <th>类型</th>
+                    <th>结果</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {settlement.results.map((r, idx) => (
+                    <tr key={`${r.projectId}-${idx}`}>
+                      <td>{r.name}</td>
+                      <td>{r.type}</td>
+                      <td>{r.isExploded ? "💥 投爆" : `本轮投入 ${r.totalInvested}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
+
+          <details className="guide-card">
+            <summary>本轮投资明细</summary>
+            <table className="guide-table">
+              <thead>
+                <tr>
+                  <th>玩家</th>
+                  <th>剩余精力</th>
+                  <th>本轮投入</th>
+                </tr>
+              </thead>
+              <tbody>
+                {game.players.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.name}</td>
+                    <td>{p.energy}</td>
+                    <td>
+                      {Object.entries(p.investment ?? {})
+                        .map(([pid, amount]) => {
+                          const project = game.activeProjects.find((x) => String(x.id) === pid);
+                          return `${project?.name ?? `项目${pid}`} ${amount}`;
+                        })
+                        .join(" · ") || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+
+          <details className="guide-card">
+            <summary>拍卖出价明细</summary>
+            {(game.auctionBids ?? []).length === 0 ? (
+              <p className="guide-help">本场还没有出价。</p>
+            ) : (
+              <table className="guide-table">
+                <thead>
+                  <tr>
+                    <th>玩家</th>
+                    <th>出价</th>
+                    <th>出价时财富</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(game.auctionBids ?? []).slice(-20).map((bid) => (
+                    <tr key={bid.bidId}>
+                      <td>{bid.playerName}</td>
+                      <td>{bid.amount}</td>
+                      <td>{bid.wealthAtBid}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </details>
+
+          <details className="guide-card">
+            <summary>手牌</summary>
+            <ul className="guide-hands">
+              {game.players.map((p) => (
+                <li key={p.id}>
+                  <strong>{p.name}</strong>
+                  <span>手牌：{(p.inventory ?? []).join("、") || "无"}</span>
+                  <span>已用：{(p.usedCards ?? []).join("、") || "无"}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+
+          <details className="guide-card">
+            <summary>AI 推理</summary>
+            {(game.aiDecisions ?? []).length === 0 ? (
+              <p className="guide-help">本局暂时没有 AI 决策记录。</p>
+            ) : (
+              <ul className="guide-reasoning">
+                {(game.aiDecisions ?? [])
+                  .slice(-12)
+                  .reverse()
+                  .map((d) => (
+                    <li key={d.id}>
+                      <strong>
+                        {d.playerName} · {PHASE_LABELS[d.phase] ?? d.phase}
+                      </strong>
+                      <p>{d.reasoning}</p>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </details>
+
+          <details className="guide-card">
+            <summary>规则卡速查（可投屏讲）</summary>
+            <p className="guide-help">
+              超额扣罚、历史收益追回、结算拆账的讲法见《规则卡》文档（docs/待审/超额与追回规则卡.md）。正式上线后这里会直接显示规则卡。
+            </p>
+          </details>
+        </div>
+      </details>
     </div>
   );
 }

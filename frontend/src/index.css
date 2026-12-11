@@ -12344,15 +12344,15 @@ html {
 .guide-reasoning p { margin: 4px 0 0; color: rgba(255, 255, 255, 0.72); line-height: 1.6; }
 .guide-feed { list-style: none; margin: 0; padding: 0; font-size: 16px; color: rgba(255, 255, 255, 0.72); display: flex; flex-direction: column; gap: 4px; }
 
-.guide-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.guide-stat {
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 14px 18px; border-radius: 16px;
-  background: linear-gradient(145deg, rgba(255, 200, 90, 0.10), rgba(255, 255, 255, 0.03));
-  border: 1px solid rgba(255, 200, 90, 0.22);
+.guide-strip {
+  display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: baseline;
+  padding: 10px 16px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 16px; color: rgba(255, 255, 255, 0.7);
 }
-.guide-stat span { font-size: 15px; color: rgba(255, 255, 255, 0.65); }
-.guide-stat b { font-size: 30px; font-variant-numeric: tabular-nums; color: #ffd77e; line-height: 1.1; }
+.guide-strip b { color: #ffd77e; font-variant-numeric: tabular-nums; font-size: 20px; margin-left: 4px; }
+.guide-fold > summary { font-size: 17px; font-weight: 600; }
+.guide-fold[open] > summary { margin-bottom: 10px; }
 .guide-table--monitor td, .guide-table--monitor th { padding: 10px 12px; }
 .guide-table--monitor tr.is-offline td { opacity: 0.55; }
 .guide-chip { padding: 2px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); white-space: nowrap; }
@@ -12368,8 +12368,9 @@ html {
 .lobby-return-pill { font-size: 0.8rem; color: #ffd77e; }
 .lobby-return-actions { display: flex; gap: 8px; align-items: center; }
 @media (max-width: 720px) {
-  .guide-stats { grid-template-columns: repeat(2, 1fr); }
+  .guide-strip { gap: 6px 14px; font-size: 15px; }
   .guide-table { display: block; overflow-x: auto; }
+  .guide-table th, .guide-table td { white-space: nowrap; }
 }
 
 /* ===== 掉线处理卡片（G 节） ===== */
