@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>紧急横幅滚动验证</title>
+<link rel="stylesheet" href="../frontend/dist/assets/useSocketConnection-Db3s3B0N.css" />
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1020; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+</style>
+</head>
+<body>
+<!-- 与 OfficialUrgentBanner 渲染出的 DOM 一致；滚动逻辑用同一套测量方式 -->
+<div class="official-urgent-banner" role="region" aria-label="官方紧急通知">
+  <div class="official-urgent-banner__main">
+    <span class="official-msg-badge official-msg-badge--urgent">⚠️ 停服 / 紧急</span>
+    <strong class="official-urgent-banner__title">临时维护通知</strong>
+    <span id="viewport" class="official-urgent-banner__text-viewport">
+      <span id="bannerText" class="official-urgent-banner__text">今晚 23:00–23:30 例行维护，期间无法开局。本次维护修复「第 5 号 AI 模型被供应商下架导致无法开局」，并上线模型健康巡检与等待房一键换模型。</span>
+    </span>
+    <span class="official-urgent-banner__ttl">约 3 小时后撤下</span>
+  </div>
+  <div class="official-urgent-banner__actions">
+    <button type="button" class="official-banner-btn">收到</button>
+    <button type="button" class="official-banner-btn">详情</button>
+    <button type="button" class="official-banner-btn official-banner-btn--collapse">收起</button>
+  </div>
+</div>
+<script>
+  // 与 ScrollingBannerText 相同的测量 + 参数计算
+  const viewport = document.getElementById("viewport");
+  const el = document.getElementById("bannerText");
+  const overflow = Math.round(el.getBoundingClientRect().width - viewport.clientWidth);
+  const distance = overflow + 4;
+  const duration = Math.max(7, Math.min(26, Math.round((distance + viewport.clientWidth) / 55)));
+  window.__measure = { viewportWidth: viewport.clientWidth, textWidth: Math.round(el.getBoundingClientRect().width), overflow, distance, duration };
+  if (overflow > 6) {
+    el.classList.add("is-marquee");
+    el.style.setProperty("--marquee-distance", `-${distance}px`);
+    el.style.setProperty("--marquee-duration", `${duration}s`);
+  }
+</script>
+</body>
+</html>

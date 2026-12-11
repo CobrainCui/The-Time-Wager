@@ -1,0 +1,90 @@
+diff --git a/server/network/broadcast.ts b/server/network/broadcast.ts
+index d806aab..3b8acde 100644
+--- a/server/network/broadcast.ts
++++ b/server/network/broadcast.ts
+@@ -1,6 +1,6 @@
+ import { Server } from "socket.io";
+ 
+-import { GameState, Transaction } from "../state/gameState.js";
++import { GameState, SettlementProjectResult, Transaction } from "../state/gameState.js";
+ import { getPublicCommunityLeaderboard } from "../state/communityLeaderboard.js";
+ import { peekNextRoundEnergy } from "../logic/energySchedule.js";
+ import { buildAuctionLotPublicView, publicSessionAuctionWins } from "../logic/auctionCards.js";
+@@ -15,7 +15,33 @@ import { AI_CONFIG } from "../ai/aiConfig.js";
+ import { guideOfSocket } from "../state/guideSeat.js";
+ import type { Socket } from "socket.io";
+ 
+-const HIDDEN_INVESTMENT_PHASES = new Set<GameState["phase"]>(["INVESTMENT", "BUFF_USAGE"]);
++/**
++ * 他人逐项目投入（investment / longTerm / 精力去向 / 结算明细）对玩家一直隐藏，
++ * 只有终局才放开。玩家界面本来就只展示自己的结算单，全场明细只在主持/讲解员大屏。
++ */
++const REVEAL_INVESTMENT_PHASES = new Set<GameState["phase"]>(["GAME_OVER"]);
++
++type SettlementResultsHolder = { results: SettlementProjectResult[] };
++
++/** 结算明细只保留查看者自己的投入与收益；全场累计 totalInvested 等公开字段不动 */
++function settlementResultsForViewer<T extends SettlementResultsHolder>(
++  entry: T,
++  viewerPlayerId: string | null
++): T {
++  return {
++    ...entry,
++    results: entry.results.map((r) => {
++      const ownInvest = viewerPlayerId ? r.playerInvestments?.[viewerPlayerId] : undefined;
++      const ownGain = viewerPlayerId ? r.playerGains?.[viewerPlayerId] : undefined;
++      return {
++        ...r,
++        playerInvestments:
++          viewerPlayerId && ownInvest != null ? { [viewerPlayerId]: ownInvest } : {},
++        playerGains: viewerPlayerId && ownGain != null ? { [viewerPlayerId]: ownGain } : {},
++      };
++    }),
++  };
++}
+ 
+ /** 他人精力不对玩家 payload 暴露（仅本人或上帝可见） */
+ function energyVisibleToViewer(
+@@ -146,7 +172,8 @@ export function serializeGameForClient(
+     aiEditLocks: rawAiEditLocks,
+     ...gamePublic
+   } = game;
+-  const hideInvestments = HIDDEN_INVESTMENT_PHASES.has(game.phase);
++  const hideInvestments = !REVEAL_INVESTMENT_PHASES.has(game.phase);
++  const trimSettlementDetail = !revealAll && hideInvestments;
+   const wealthRanks = computeWealthRanks(game.players);
+   const ownLotteryOffer =
+     !isGodView && viewerPlayerId
+@@ -163,7 +190,9 @@ export function serializeGameForClient(
+       ? game.lastSettlement
+       : (() => {
+           const { lighterResolve: _lighterResolve, ...rest } = game.lastSettlement;
+-          return rest;
++          return trimSettlementDetail
++            ? settlementResultsForViewer(rest, viewerPlayerId ?? null)
++            : rest;
+         })()
+     : undefined;
+ 
+@@ -355,7 +384,7 @@ export function serializeGameForClient(
+         investment: hideInvestments ? {} : p.investment,
+         // 咖啡杯数会间接暴露本轮精力操作，只给本人
+         coffeePurchasesThisRound: undefined,
+-        // 决策阶段不暴露他人的长期投入、精力去向与风险收益
++        // 终局前不暴露他人的长期投入、精力去向与风险收益
+         ...(hideInvestments
+           ? {
+               longTerm: {},
+@@ -393,7 +422,11 @@ export function serializeGameForClient(
+               },
+         }
+       : {}),
+-    settlementHistory: sessionTelemetry?.settlementHistory ?? [],
++    settlementHistory: trimSettlementDetail
++      ? (sessionTelemetry?.settlementHistory ?? []).map((h) =>
++          settlementResultsForViewer(h, viewerPlayerId ?? null)
++        )
++      : sessionTelemetry?.settlementHistory ?? [],
+     ...extra,
+     globalLeaderboard: getPublicCommunityLeaderboard(),
+   };

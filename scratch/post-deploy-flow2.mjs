@@ -1,0 +1,18 @@
+import puppeteer from "./node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const b = await puppeteer.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: "new", args: ["--no-sandbox","--disable-gpu"], defaultViewport:{width:1440,height:1000}});
+const p = await b.newPage(); const logs=[];
+p.on("console",m=>{if(m.type()==="error")logs.push(`[console] ${m.text().slice(0,200)}`)});
+p.on("pageerror",e=>logs.push(`[pageerror] ${e?.message}`));
+p.on("requestfailed",r=>logs.push(`[reqfail] ${r.url()} ${r.failure()?.errorText}`));
+p.on("response",r=>{if(r.status()>=400)logs.push(`[http ${r.status()}] ${r.url()}`)});
+const clickText=t=>p.evaluate(t=>{const els=[...document.querySelectorAll("*")].filter(x=>x.children.length<4&&x.innerText&&x.innerText.includes(t)&&x.innerText.length<30);const e=els[els.length-1];if(e){e.click();return e.tagName}return false},t);
+const body=()=>p.evaluate(()=>document.body.innerText.slice(0,260).replace(/\n/g," | "));
+await p.goto("https://guangyinduidu.com/",{waitUntil:"networkidle2"}); await sleep(2000); await clickText("我知道了"); await sleep(500);
+console.log("tut click:",await clickText("玩法教程")); await sleep(2500); console.log("TUT:",await body());
+await p.goto("https://guangyinduidu.com/",{waitUntil:"networkidle2"}); await sleep(2000); await clickText("我知道了"); await sleep(500);
+console.log("start click:",await clickText("开始对弈")); await sleep(3000); console.log("START:",await body());
+console.log("nick input:",!!(await p.$('input[aria-label="昵称"]')));
+await p.screenshot({path:"scratch/post-deploy-start.png"});
+console.log("LOGS",JSON.stringify(logs));
+await b.close();
