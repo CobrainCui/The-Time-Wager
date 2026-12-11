@@ -57,6 +57,7 @@ _pack_staging/
 *.bak
 scratch/eng.traineddata
 卡牌图片/
+宣传/
 
 # Runtime data (visitor stats / official messages)
 server/data/visitor_stats.json*

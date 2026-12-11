@@ -1,0 +1,11 @@
+import puppeteer from "./node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
+const browser = await puppeteer.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: "new", args: ["--no-sandbox", "--disable-gpu"], defaultViewport: { width: 1440, height: 1000 } });
+const page = await browser.newPage();
+const bad = [];
+page.on("response", (r) => { if (r.status() >= 400) bad.push({ status: r.status(), url: r.url(), type: r.request().resourceType() }); });
+page.on("requestfailed", (r) => bad.push({ failed: r.failure()?.errorText, url: r.url(), type: r.request().resourceType() }));
+page.on("console", (m) => { if (m.type() === "error") bad.push({ console: m.text() }); });
+await page.goto("https://guangyinduidu.com/", { waitUntil: "networkidle2", timeout: 40000 });
+await new Promise((r) => setTimeout(r, 3000));
+console.log(JSON.stringify(bad, null, 2));
+await browser.close();

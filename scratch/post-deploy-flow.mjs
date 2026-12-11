@@ -1,0 +1,28 @@
+import puppeteer from "./node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const b = await puppeteer.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: "new", args: ["--no-sandbox","--disable-gpu"], defaultViewport:{width:1440,height:1000}});
+const p = await b.newPage(); const logs=[];
+p.on("console",m=>{if(m.type()==="error")logs.push(`[console] ${m.text().slice(0,200)}`)});
+p.on("pageerror",e=>logs.push(`[pageerror] ${e?.message}`));
+p.on("requestfailed",r=>logs.push(`[reqfail] ${r.url()} ${r.failure()?.errorText}`));
+p.on("response",r=>{if(r.status()>=400)logs.push(`[http ${r.status()}] ${r.url()}`)});
+const clickText=async(t)=>p.evaluate(t=>{const e=[...document.querySelectorAll("button,a,div[role=button],[class*=card]")].find(x=>x.innerText&&x.innerText.trim().startsWith(t));if(e){e.click();return true}return false},t);
+await p.goto("https://guangyinduidu.com/",{waitUntil:"networkidle2",timeout:40000});
+await sleep(2000);
+console.log("dismiss notice:",await clickText("我知道了"));
+await sleep(800);
+console.log("tutorial:",await clickText("玩法教程"));
+await sleep(2500);
+console.log("TUT TEXT:",await p.evaluate(()=>document.body.innerText.slice(0,200).replace(/\n/g," | ")));
+await p.screenshot({path:"scratch/post-deploy-tut.png"});
+await p.goto("https://guangyinduidu.com/",{waitUntil:"networkidle2"}); await sleep(2000); await clickText("我知道了"); await sleep(500);
+console.log("rule btn:",await clickText("规则助手"));
+await sleep(1500);
+const sel=await p.evaluate(()=>[...document.querySelectorAll("textarea,input")].map(i=>i.className+"|"+i.placeholder));
+console.log("inputs:",JSON.stringify(sel));
+const ta=await p.$("textarea, .rule-agent-input");
+if(ta){await ta.type("拍卖时出价会立刻扣钱吗？");await p.keyboard.press("Enter");await sleep(25000);
+console.log("RULE REPLY:",await p.evaluate(()=>document.body.innerText.slice(-600).replace(/\n/g," | ")));}
+await p.screenshot({path:"scratch/post-deploy-rule.png"});
+console.log("LOGS",JSON.stringify(logs));
+await b.close();

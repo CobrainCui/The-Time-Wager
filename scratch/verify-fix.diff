@@ -1,0 +1,283 @@
+diff --git a/frontend/src/components/AiTurnProgress.tsx b/frontend/src/components/AiTurnProgress.tsx
+index 782447d..fa01adb 100644
+--- a/frontend/src/components/AiTurnProgress.tsx
++++ b/frontend/src/components/AiTurnProgress.tsx
+@@ -13,6 +13,11 @@ export interface AiTurnProgressProps {
+   difficulty?: "easy" | "normal" | "hard";
+   /** 该阶段最坏等待（毫秒）：服务端未下发 maxWaitMs 时用它兜底 */
+   fallbackMaxWaitMs: number;
++  /**
++   * ready：投资类阶段，AI 交完会标「已准备」，按准备状态算完成数；
++   * status：拍卖阶段，AI 不标准备，只在有 AI 正在想时显示，按本拍品的思考状态算。
++   */
++  mode?: "ready" | "status";
+   className?: string;
+ }
+ 
+@@ -35,13 +40,18 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
+   serverNow,
+   difficulty,
+   fallbackMaxWaitMs,
++  mode = "ready",
+   className,
+ }) => {
+   const skewRef = useServerClockSkewRef(serverNow);
+   const [tick, setTick] = useState(0);
+ 
+-  const aiPlayers = players.filter((p) => p.isAI);
+-  const allReady = aiPlayers.length > 0 && aiPlayers.every((p) => p.ready);
++  const aiPlayers = players.filter((p) =>
++    mode === "status" ? p.isAI && Boolean(statuses?.[p.id]) : p.isAI
++  );
++  const isDone = (p: Player) =>
++    mode === "status" ? statuses?.[p.id]?.state !== "thinking" : p.ready;
++  const allReady = aiPlayers.length > 0 && aiPlayers.every(isDone);
+ 
+   useEffect(() => {
+     if (aiPlayers.length === 0 || allReady) return;
+@@ -57,7 +67,7 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
+     fallbackMaxWaitMs,
+     ...Object.values(statuses ?? {}).map((s) => s.maxWaitMs ?? 0)
+   );
+-  const done = aiPlayers.filter((p) => p.ready).length;
++  const done = aiPlayers.filter(isDone).length;
+ 
+   return (
+     <div className={`ai-turn-progress${className ? ` ${className}` : ""}`} role="status" aria-live="polite">
+@@ -74,20 +84,21 @@ export const AiTurnProgress: React.FC<AiTurnProgressProps> = ({
+           const elapsedMs = status?.startedAt ? Math.max(0, now - status.startedAt) : 0;
+           const percent = maxWaitMs > 0 ? Math.min(100, Math.round((elapsedMs / maxWaitMs) * 100)) : 0;
+           let text = "准备中";
+-          if (p.ready || status?.state === "idle") {
++          const pDone = isDone(p);
++          if (pDone || status?.state === "idle") {
+             text = status?.stage === "fallback" ? "✓ 已按保守方案提交" : "✓ 已提交";
+           } else if (status?.stage === "retrying") {
+             text = "刚才卡住了，已重新发起";
+           } else if (status?.state === "thinking") {
+             text = "思考中";
+           }
+-          const showBar = !p.ready && status?.state === "thinking";
++          const showBar = !pDone && status?.state === "thinking";
+           return (
+             <li key={p.id} className="ai-turn-progress-row">
+-              <span className={`ai-turn-progress-name${p.ready ? " is-done" : ""}`}>
++              <span className={`ai-turn-progress-name${pDone ? " is-done" : ""}`}>
+                 {p.name}
+               </span>
+-              <span className={`ai-turn-progress-text${p.ready ? " is-done" : ""}`}>
++              <span className={`ai-turn-progress-text${pDone ? " is-done" : ""}`}>
+                 {text}
+                 {showBar ? ` · ${Math.round(elapsedMs / 1000)} 秒` : ""}
+               </span>
+diff --git a/frontend/src/views/AuctionView.tsx b/frontend/src/views/AuctionView.tsx
+index 915e168..a6757af 100644
+--- a/frontend/src/views/AuctionView.tsx
++++ b/frontend/src/views/AuctionView.tsx
+@@ -274,6 +274,7 @@ export const AuctionView: React.FC<Props> = ({
+             serverNow={game.serverNow}
+             difficulty={game.aiDifficulty}
+             fallbackMaxWaitMs={game.aiDifficulty === "hard" ? 26_000 : 20_000}
++            mode="status"
+           />
+         </div>
+ 
+diff --git a/frontend/src/views/Settlement.tsx b/frontend/src/views/Settlement.tsx
+index c0174e9..5157965 100644
+--- a/frontend/src/views/Settlement.tsx
++++ b/frontend/src/views/Settlement.tsx
+@@ -81,12 +81,14 @@ function personalGainLines(
+   if (res.shortSold) return [];
+   const penalty = gains.penalty ?? 0;
+   const clawback = gains.clawback ?? 0;
+-  const base = gains.base - clawback;
++  const insurance = gains.insurance ?? 0;
++  const base = gains.base - clawback - insurance;
+   const rank = gains.rank - penalty;
+   const lines: Array<{ label: string; value: number }> = [];
+   if (base !== 0) lines.push({ label: "基础", value: base });
+   if (rank !== 0) lines.push({ label: "排名奖", value: rank });
+   if (gains.era !== 0) lines.push({ label: "时代加成", value: gains.era });
++  if (insurance !== 0) lines.push({ label: "保险赔付", value: insurance });
+   if (penalty !== 0) lines.push({ label: "超额投资罚", value: penalty });
+   if (clawback !== 0) lines.push({ label: "扣回前几轮收益", value: clawback });
+   return lines;
+@@ -671,7 +673,7 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed =
+                             </td>
+                             <td style={{ padding: "0.875rem 1rem", textAlign: "center" }}>
+                               <div style={{ fontSize: uiRem(0.8), color: statusSuffixColor, fontWeight: 600 }}>
+-                                {statusSuffix.trim() || "进行中"}
++                                {statusSuffix.trim() === "⏳" ? "⏳ 进行中" : statusSuffix.trim() || "进行中"}
+                               </div>
+                               {lines.length > 0 && (
+                                 <div style={{ marginTop: "0.2rem", fontSize: uiRem(0.68), lineHeight: 1.55, color: "var(--color-text-muted)" }}>
+@@ -705,9 +707,6 @@ export const Settlement: React.FC<Props> = ({ game, me, tagImages = {}, embed =
+                     </tbody>
+                   </table>
+                 </div>
+-                <div style={{ padding: "0.7rem 1rem", borderTop: "1px solid rgba(255,255,255,0.05)", fontSize: uiRem(0.7), lineHeight: 1.5, color: "var(--color-text-muted)" }}>
+-                  🔒 本表只显示你自己的数。其他玩家各自投了多少、手牌、出价不公开——这是博弈的一部分。
+-                </div>
+                 </>
+               ) : (
+                 <div style={{ padding: "2.5rem", textAlign: "center", color: "var(--color-text-muted)" }}>
+diff --git a/server/ai/aiOrchestrator.ts b/server/ai/aiOrchestrator.ts
+index 8ca79e5..1e34c26 100644
+--- a/server/ai/aiOrchestrator.ts
++++ b/server/ai/aiOrchestrator.ts
+@@ -340,8 +340,14 @@ export function shiftAiRoomTimers(roomId: string, deltaMs: number): void {
+   }
+ }
+ 
++/**
++ * 本阶段由 AI 驱动的座位：正常 AI 座位，以及「AI 接管中」的真人座位（G 节）。
++ * 接管座位用的是本房默认难度和 1 号座位模型，回来时随时交还。
++ */
+ function aiPlayers(game: GameState): Player[] {
+-  return game.players.filter((p) => isAiPlayer(p) && p.connected);
++  return game.players.filter((p) =>
++    isAiPlayer(p) ? p.connected : p.aiTakeover === true
++  );
+ }
+ 
+ function logWarn(state: AiRoomState, message: string): void {
+@@ -374,7 +380,7 @@ async function ensureMinimumElapsed(startedAt: number, minMs: number, maxMs: num
+   if (remaining > 0) await sleep(remaining);
+ }
+ 
+-function setAiTurnStatus(
++export function setAiTurnStatus(
+   game: GameState,
+   ai: Player,
+   status: "thinking" | "idle",
+@@ -393,14 +399,16 @@ function setAiTurnStatus(
+       stage: patch.stage ?? "submitted",
+     };
+   } else {
++    // 上一条是「已提交」时（同一阶段再次思考，如拍卖被反超后重新出价），计时和状态从头算
++    const continuing = previous?.state === "thinking" ? previous : undefined;
+     game.aiTurnStatuses[ai.id] = {
+       state: "thinking",
+       phase: game.phase,
+       updatedAt: now(),
+-      startedAt: previous?.startedAt ?? now(),
+-      stage: patch.stage ?? previous?.stage ?? "thinking",
++      startedAt: continuing?.startedAt ?? now(),
++      stage: patch.stage ?? continuing?.stage ?? "thinking",
+       ...(patch.maxWaitMs != null ? { maxWaitMs: patch.maxWaitMs } : previous?.maxWaitMs != null ? { maxWaitMs: previous.maxWaitMs } : {}),
+-      ...(patch.attempt != null ? { attempt: patch.attempt } : previous?.attempt != null ? { attempt: previous.attempt } : {}),
++      ...(patch.attempt != null ? { attempt: patch.attempt } : continuing?.attempt != null ? { attempt: continuing.attempt } : {}),
+     };
+   }
+   if (io) broadcastUpdate(io, game);
+@@ -2549,8 +2557,9 @@ async function runInvestmentTurn(
+   if (hasModel) {
+     setAiTurnStatus(game, ai, "thinking", io, { maxWaitMs: waitPlan.worstCaseMs });
+   }
+-  const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
+-    if (!hasModel || info.phase !== "fast") return;
++  const onAttempt = (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => {
++    // 只有真的「重新发起」才显示：快速通道第 2 次，或思考失败后转快速；不带思考的首次尝试不算
++    if (!hasModel || info.phase !== "fast" || (info.attempt <= 1 && !info.reason)) return;
+     setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
+   };
+   try {
+@@ -2814,8 +2823,8 @@ async function runAuctionTurn(
+ 
+     const lotSignal = getAuctionLotSignal(state, lotKey);
+     let usedFallback = false;
+-    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast" }) => {
+-      if (!hasModel || info.phase !== "fast") return;
++    const onAttempt = (info: { attempt: number; phase: "thinking" | "fast"; reason?: string }) => {
++      if (!hasModel || info.phase !== "fast" || (info.attempt <= 1 && !info.reason)) return;
+       setAiTurnStatus(game, ai, "thinking", io, { stage: "retrying", attempt: info.attempt + 1 });
+     };
+ 
+diff --git a/server/ai/aiPlayers.test.ts b/server/ai/aiPlayers.test.ts
+index c6d6a56..f579d96 100644
+--- a/server/ai/aiPlayers.test.ts
++++ b/server/ai/aiPlayers.test.ts
+@@ -21,6 +21,7 @@ import {
+   handleAIPhase,
+   isAiInOpeningWindow,
+   pruneGroupThinkingStatuses,
++  setAiTurnStatus,
+   sweepStaleChatThinkingStatuses,
+   wakeAiOpeningWindowIfHumansReady,
+ } from "./aiOrchestrator.js";
+@@ -1236,3 +1237,49 @@ test("renameAiPlayer supports reroll and custom names in ROOM_WAITING with prope
+     assert.equal(ai.name, "摸鱼冠军");
+   }
+ });
++
++test("setAiTurnStatus: thinking again after submitted restarts timer and stage", () => {
++  const game = createInitialGame("ai-status-room", []);
++  const ai = { id: "ai-1", name: "小林", isAI: true } as unknown as Player;
++  setAiTurnStatus(game, ai, "thinking", null, { maxWaitMs: 20_000 });
++  setAiTurnStatus(game, ai, "thinking", null, { stage: "retrying", attempt: 2 });
++  const first = game.aiTurnStatuses!["ai-1"];
++  assert.equal(first.stage, "retrying");
++  setAiTurnStatus(game, ai, "idle", null, { stage: "fallback" });
++  assert.equal(game.aiTurnStatuses!["ai-1"].stage, "fallback");
++  // 同一阶段再次思考（如拍卖被反超后重新出价）：不能沿用上次的「已提交 / 卡住」和尝试次数
++  const before = Date.now();
++  setAiTurnStatus(game, ai, "thinking", null, {});
++  const again = game.aiTurnStatuses!["ai-1"];
++  assert.equal(again.state, "thinking");
++  assert.equal(again.stage, "thinking");
++  assert.equal(again.attempt, undefined);
++  assert.ok((again.startedAt ?? 0) >= before);
++  assert.equal(again.maxWaitMs, 20_000);
++});
++
++test("askProductAiWithFallback: first fast attempt carries no retry reason", async () => {
++  const seen: Array<{ attempt: number; phase: string; reason?: string }> = [];
++  let calls = 0;
++  await askProductAiWithFallback(
++    "sys",
++    "user",
++    {
++      config: { apiKey: "x", baseURL: "http://127.0.0.1:9", model: "m", provider: "openai" } as never,
++      label: "t",
++      fast: { timeoutMs: 1000, retryTimeoutMs: 500, maxOutputTokens: 100 },
++      onAttempt: (info) => seen.push(info),
++    },
++    (async () => {
++      calls += 1;
++      return calls === 1
++        ? { ok: false, data: null, raw: "", latencyMs: 1, error: "first token timeout 8000ms" }
++        : { ok: true, data: { a: 1 }, raw: "{}", latencyMs: 1 };
++    }) as never
++  );
++  assert.equal(seen.length, 2);
++  // 进度条只在「第 2 次快速尝试」或「思考失败转快速」时显示「已重新发起」
++  assert.equal(seen[0].attempt, 1);
++  assert.equal(seen[0].reason, undefined);
++  assert.equal(seen[1].attempt, 2);
++});
+diff --git a/server/logic/projectSettlement.tied.test.ts b/server/logic/projectSettlement.tied.test.ts
+index 709c216..7a63ef0 100644
+--- a/server/logic/projectSettlement.tied.test.ts
++++ b/server/logic/projectSettlement.tied.test.ts
+@@ -187,6 +187,8 @@ describe("settleOneProject tied sharing", () => {
+     assert.equal(insured.wealth, 100);
+     assert.equal(spectator.wealth, 0);
+     assert.equal(result.playerGains.insured?.total, 100);
++    // 拆账：保险赔付单独记一笔，结算页不显示成「基础」
++    assert.equal(result.playerGains.insured?.insurance, 100);
+   });
+ 
+   it("risk explode: clawback allows negative wealth when history exceeds balance", () => {
+diff --git a/server/logic/projectSettlement.ts b/server/logic/projectSettlement.ts
+index c7ec105..3f62b1d 100644
+--- a/server/logic/projectSettlement.ts
++++ b/server/logic/projectSettlement.ts
+@@ -469,6 +469,8 @@ export function settleOneProject(
+             const g = result.playerGains[p.id] || zeroGain();
+             g.base += payout;
+             g.total += payout;
++            // 单独记一笔「保险赔付」，结算页才不会把它显示成投爆项目的「基础回报」
++            g.insurance = (g.insurance ?? 0) + payout;
+             noteBeforeGold(g, "baseBeforeGold", 100, payout);
+             result.playerGains[p.id] = g;
+         }

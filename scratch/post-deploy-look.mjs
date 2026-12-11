@@ -1,0 +1,14 @@
+import puppeteer from "./node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js";
+const b = await puppeteer.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: "new", args: ["--no-sandbox","--disable-gpu"], defaultViewport:{width:1440,height:1000}});
+const p = await b.newPage(); const logs=[];
+p.on("console",m=>{if(["error","warning"].includes(m.type()))logs.push(`[${m.type()}] ${m.text().slice(0,200)}`)});
+p.on("pageerror",e=>logs.push(`[pageerror] ${e?.message}`));
+p.on("requestfailed",r=>logs.push(`[reqfail] ${r.url()} ${r.failure()?.errorText}`));
+p.on("response",r=>{if(r.status()>=400)logs.push(`[http ${r.status()}] ${r.url()}`)});
+await p.goto("https://admin.guangyinduidu.com/",{waitUntil:"networkidle2",timeout:40000});
+await new Promise(r=>setTimeout(r,6000));
+console.log(await p.evaluate(()=>document.body.innerText.slice(0,400).replace(/\n/g," | ")));
+console.log(await p.evaluate(()=>[...document.querySelectorAll("input")].map(i=>i.outerHTML.slice(0,150))));
+console.log(JSON.stringify(logs));
+await p.screenshot({path:"scratch/post-deploy-admin.png"});
+await b.close();
